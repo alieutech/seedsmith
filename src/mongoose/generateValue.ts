@@ -1,4 +1,5 @@
 import type mongoose from "mongoose";
+import { orderDates } from "../dates";
 import { english, faker } from "../random";
 import type { FieldDescriptor } from "./extractSchema";
 import {
@@ -11,7 +12,9 @@ import {
 
 // Resolves to null when the referenced model has no documents and cannot be seeded
 export type RefResolver = (
-  refModel: string
+  refModel: string,
+  /** Whether the document is invalid without it */
+  required?: boolean
 ) => Promise<mongoose.Types.ObjectId | null>;
 
 export interface GenerateOptions extends NameContext {
@@ -171,7 +174,7 @@ async function generateOne(
 
   // Refs are usually ObjectIds, but follow the type of the target's _id
   if (ref && !["ObjectId", "ObjectID"].includes(instance)) {
-    const id: unknown = await resolveRef(ref);
+    const id: unknown = await resolveRef(ref, field.required);
     const fits = instance !== "Number" || typeof id === "number";
     if (id !== null && fits) return id;
     if (!field.required) return undefined;
@@ -198,7 +201,7 @@ async function generateOne(
     case "ObjectID":
     case "ObjectId": {
       if (!ref) return new (mongooseTypes().ObjectId)();
-      const id = await resolveRef(ref);
+      const id = await resolveRef(ref, field.required);
       // Required refs get a placeholder id so the document still validates
       return id ?? (field.required ? new (mongooseTypes().ObjectId)() : undefined);
     }
@@ -318,5 +321,10 @@ export async function buildDocument(
     }
     if (val !== undefined) setDeep(doc, field.path, val);
   }
+  orderDates(
+    fields,
+    (path) => path.split(".").reduce<any>((value, key) => value?.[key], doc),
+    (path, date) => setDeep(doc, path, date),
+  );
   return doc;
 }

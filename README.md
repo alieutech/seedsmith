@@ -18,6 +18,7 @@ A Node.js + TypeScript CLI and library that auto-generates seed data for MongoDB
 - 🔄 Transaction support
 - 🎯 Realistic values from field names: emails, addresses, companies, prices, birth dates and [many more](#realistic-values)
 - ✏️ Per-field overrides: fixed values or your own generator functions
+- ⚡ Fast: writes in bulk, and still runs your Mongoose save hooks
 - 🌍 Local names and places: `--locale en_GM`, `fr`, `pt_BR` or your own lists
 - 🌳 Relationship control: "each user has 3 to 5 posts"
 - 👀 Dry run: preview the generated documents without writing anything
@@ -84,6 +85,7 @@ seedsmith --orm prisma
 | `--drop` | Empty the seeded collections or tables first |
 | `--transactions` | Wrap seeding in a transaction (MongoDB requires a replica set) |
 | `--dry-run` | Show sample documents without writing anything |
+| `--out <file>` | Save the generated documents as JSON instead of writing them to the database |
 | `--seed <n>` | Seed for deterministic fake data |
 | `--locale <name>` | [Names and places](#local-names-and-places) of a language or country: `fr`, `en_GM`, ... |
 | `--env-file <path>` | Read this file instead of `.env.local` and `.env` |
@@ -272,6 +274,16 @@ summary.inserted; // { User: 0, Post: 0 }
 - Mongoose documents are validated the way a save would validate them, so a schema the generator cannot satisfy fails in the dry run too. Unique-index collisions are not detected.
 - With Prisma, existing rows are still read so relations can point at them. Keys the database would generate (autoincrement ids, uuids) are shown as placeholders.
 
+### Save to a file
+
+`--out` writes all generated documents to a JSON file, for example as mock data for a frontend or a test. Nothing is written to the database:
+
+```bash
+seedsmith --out mocks/data.json --count 50
+```
+
+The file holds one list per model: `{ "User": [...], "Post": [...] }`. Ids and big numbers are strings, and dates are ISO strings. An existing file is only overwritten with `--force`.
+
 ## Relationships
 
 By default every model gets the same number of documents, linked at random. Use `relations` to say how many each parent has. It works in `seedDatabase`, `seedPrisma` and `seed.config.js`:
@@ -311,6 +323,7 @@ SeedSmith picks values by reading field names, in `camelCase`, `snake_case` or `
 - **One document is about one person.** `firstName`, `lastName`, `name`, `email` and `username` agree with each other. `managerName` and `managerEmail` describe someone else, and also agree.
 - **Models matter.** `name` is a product name in `Product`, a department in `Category`, a company in `Brand` and a person in `User`.
 - **Numbers and dates too**, such as `latitude`, `quantity`, `discount`, `dateOfBirth` and `expiresAt`.
+- **Dates follow each other.** `updatedAt` is not before `createdAt`, `endDate` not before `startDate`, `deliveredAt` not before `shippedAt`.
 - **Emails use reserved domains** (`example.com`, `example.org`, `example.net`), so a test never writes to a real inbox.
 
 Schema rules win: `enum`, `match`, `min`, `max` and length limits are respected. A name SeedSmith does not know gets a few plain words; use an override for those.
@@ -400,6 +413,7 @@ module.exports = {
 - SeedSmith throws if `NODE_ENV` is `production`.
 - Models must register themselves with Mongoose (e.g., `mongoose.model('User', userSchema)`).
 - CLI loads `seed.config.js` if present and merges with flags.
+- Documents are written in bulk. Mongoose models with save, validate or insertMany hooks are saved one by one so that the hooks run, and so are Prisma models when the client has extensions, the model refers to itself, or the database cannot return created rows (such as MySQL). `useTransactions` also saves Mongoose documents one by one.
 - An empty `includeModels` list means "all models".
 - The CLI loads `.env.local` and then `.env`; variables that are already set in your shell win.
 

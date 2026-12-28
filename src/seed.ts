@@ -32,7 +32,6 @@ import {
 } from "./adapters/types";
 import {
   createMongooseAdapter,
-  fetchRandomId,
   MongooseAdapter,
 } from "./adapters/mongooseAdapter";
 import { findUniqueCollision, isInUniqueIndex } from "./mongoose/uniqueCollision";
@@ -50,6 +49,7 @@ import {
 const MAX_ATTEMPTS = 10;
 const MAX_UNIQUE_ATTEMPTS = 50;
 const LINK_POOL_LIMIT = 1000;
+const REF_POOL_LIMIT = 10000;
 
 function isDuplicateKey(err: any): boolean {
   return err?.code === 11000 || err?.code === "P2002";
@@ -251,6 +251,8 @@ async function runSeed(
     }
   }
 
+  // Documents that had to be created because a required ref needed one
+  const extras: Record<string, number> = {};
   // Ids of the documents made in this run, known before they are written
   const madeIds: Record<string, any[]> = {};
   const refsOf = (name: string) => {
@@ -324,6 +326,22 @@ async function runSeed(
     return doc;
   };
 
+  // Ids that refs can point at. Read once, and again after documents were added.
+  const refPools = new Map<string, any[]>();
+  const refPool = async (modelName: string, model: mongooseType.Model<any>) => {
+    let pool = refPools.get(modelName);
+    if (!pool) {
+      const sample = model.aggregate([
+        { $sample: { size: REF_POOL_LIMIT } },
+        { $project: { _id: 1 } },
+      ]);
+      if (rawSession) sample.session(rawSession);
+      pool = (await sample).map((d: any) => d._id) as any[];
+      refPools.set(modelName, pool);
+    }
+    return pool;
+  };
+
   const refSource = {
     fetchRandomId: async (modelName: string) => {
       // In a dry run, link to the documents generated so far
@@ -347,7 +365,8 @@ async function runSeed(
       if (!model) return null;
       // A dry run may be offline; only read when there is a connection
       if (dryRun && mongoose.connection?.readyState !== 1) return null;
-      return fetchRandomId(model, rawSession);
+      const pool = await refPool(modelName, model);
+      return pool.length ? faker.helpers.arrayElement(pool) : null;
     },
     createStub: async (modelName: string) => {
       const model = models[modelName];
@@ -366,6 +385,8 @@ async function runSeed(
       if (!usesMongoose) {
         return (await adapter.getModel(modelName).insertOne(doc, session)) as any;
       }
+      refPools.clear();
+      extras[modelName] = (extras[modelName] ?? 0) + 1;
       // Pass session to create if available
       const created = await model.create([doc], { session: rawSession });
       const result = Array.isArray(created) ? created[0] : created;
@@ -373,11 +394,16 @@ async function runSeed(
       return result._id as mongooseType.Types.ObjectId;
     },
   };
+  const needsRef = (name: string, field: FieldDescriptor): boolean =>
+    Boolean(field.required) &&
+    !isOverridden(field.path, overrides?.[name]) &&
+    Boolean(field.ref || field.item?.ref || field.fields?.some((f) => needsRef(name, f)));
   // Finds an id for a ref in a document of the given model. Null leaves it empty.
   const refResolverFor = (name: string) => {
     const later = controlledBy(name, childRules);
     return async (
       refModel: string,
+      required?: boolean,
     ): Promise<mongooseType.Types.ObjectId | null> => {
       // Documents that will be created for this one do not exist yet
       if (later.has(refModel)) return null;
@@ -390,6 +416,10 @@ async function runSeed(
       if (existing !== null) return existing;
       // The first document of a model cannot point at another one
       if (refModel === name) return null;
+      // Nor can an optional ref point at a document that needs others to exist first
+      if (!required && descriptors[refModel]?.fields.some((f) => needsRef(refModel, f))) {
+        return null;
+      }
       return refSource.createStub(refModel);
     };
   };
@@ -522,6 +552,7 @@ async function runSeed(
 
       // Ids can change while collisions are resolved, so read them after the insert
       const recordIds = () => {
+        refPools.clear(); // some models share a collection
         madeIds[name] = [
           ...earlier,
           ...docs.map((d) => d._id).filter((id) => id !== undefined),
@@ -601,8 +632,33 @@ async function runSeed(
       }
 
       // Insert via adapter with retry for uniqueness errors
+      const insertWithRetry = async (d: Record<string, any>) => {
+        for (let attempts = 1; ; attempts++) {
+          try {
+            await adapterModel.insertOne(d, session);
+            inserted += 1;
+            return;
+          } catch (err: any) {
+            const limit = isDuplicateKey(err) ? MAX_UNIQUE_ATTEMPTS : MAX_ATTEMPTS;
+            if (attempts >= limit) throw err;
+            // regenerate the colliding fields to try unique again
+            await regenerate(d, retryFields);
+          }
+        }
+      };
       try {
-        inserted = await adapterModel.insertMany(docs, session);
+        for (;;) {
+          try {
+            inserted += await adapterModel.insertMany(docs.slice(inserted), session);
+            break;
+          } catch (e: any) {
+            if (!(e instanceof PartialInsertError) || !isDuplicateKey(e.cause)) throw e;
+            // Give the one that collided new values, then go on with the rest
+            inserted += e.insertedCount;
+            await insertWithRetry(docs[inserted]);
+            if (inserted === docs.length) break;
+          }
+        }
         if (inserted < docs.length) {
           logger.warn(
             `Only ${inserted} of ${docs.length} document(s) were inserted for '${name}'; the others were skipped as duplicates.`,
@@ -615,32 +671,18 @@ async function runSeed(
           }`,
         );
         // Documents written before the failure must not be inserted twice
-        const alreadyInserted =
-          e instanceof PartialInsertError ? e.insertedCount : 0;
-        inserted = alreadyInserted;
-        // retry individually
-        for (const d of docs.slice(alreadyInserted)) {
-          let attempts = 0;
-          for (;;) {
-            try {
-              await adapterModel.insertOne(d, session);
-              inserted += 1;
-              break;
-            } catch (err: any) {
-              attempts++;
-              const limit = isDuplicateKey(err) ? MAX_UNIQUE_ATTEMPTS : MAX_ATTEMPTS;
-              if (attempts >= limit) throw err;
-              // regenerate the colliding fields to try unique again
-              await regenerate(d, retryFields);
-            }
-          }
-        }
+        if (e instanceof PartialInsertError) inserted += e.insertedCount;
+        for (const d of docs.slice(inserted)) await insertWithRetry(d);
       }
 
       recordIds();
       await finishLinks(name, childRule);
       summary.inserted[name] = inserted;
       logger.info(`Seeded ${inserted} document(s) for '${name}'.`);
+    }
+
+    for (const [name, count] of Object.entries(extras)) {
+      summary.inserted[name] = (summary.inserted[name] ?? 0) + count;
     }
 
     if (session) await session.commit();

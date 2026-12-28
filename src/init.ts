@@ -17,7 +17,9 @@ function configTemplate(orm: Orm, modelsDir?: string): string {
   const common =
     "  docsPerModel: 20,\n" +
     "  dropBeforeSeed: false,\n" +
-    "  // seed: 42, // same fake data on every run\n";
+    "  // seed: 42, // same fake data on every run\n" +
+    '  // locale: "en_GM", // local names and places: "fr", "pt_BR", ...\n' +
+    "  // relations: { User: { Post: { min: 1, max: 5 } } }, // posts per user\n";
 
   if (orm === "prisma") {
     return (

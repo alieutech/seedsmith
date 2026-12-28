@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { execFile } from "child_process";
 import { resolveCliOptions } from "../src/cliOptions";
+import { toJson } from "../src/exportFile";
 import { runInit } from "../src/init";
 import {
   chooseOrm,
@@ -302,6 +303,34 @@ describe("CLI, end to end", () => {
     expect(result.stdout).toMatch(/Post: 2 generated/);
     expect(result.stdout).toMatch(/title: 'From config'/);
     expect(result.stdout).toMatch(/Nothing was written/);
+  });
+
+  it("saves the documents to a file, and does not overwrite one by accident", async () => {
+    const dir = typeScriptProject();
+    const file = path.join(dir, "data/seed.json");
+    const result = await cli(dir, "--out", "data/seed.json", "--count", "4");
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toMatch(/Saved to data\/seed.json. Nothing was written to the database/);
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    const [docs] = Object.values<any[]>(saved);
+    expect(docs).toHaveLength(4);
+    expect(docs[0]._id).toMatch(/^[0-9a-f]{24}$/);
+
+    fs.writeFileSync(file, "mine");
+    const refused = await cli(dir, "--out", "data/seed.json");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toMatch(/'.*seed.json' already exists. Add --force/);
+    expect(fs.readFileSync(file, "utf8")).toBe("mine");
+    expect((await cli(dir, "--out", "data")).stderr).toMatch(/is a folder/);
+    expect((await cli(dir, "--out", "data/seed.json", "--force")).code).toBe(0);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toBeTruthy();
+  });
+
+  it("writes ids, big numbers, maps and bytes as plain JSON", () => {
+    const samples = { A: [{ n: BigInt("12345678901234567890"), m: new Map([["k", BigInt(1)]]), b: Buffer.from("hi"), d: new Date(0) }] };
+    expect(JSON.parse(toJson(samples))).toEqual({
+      A: [{ n: "12345678901234567890", m: { k: "1" }, b: "aGk=", d: "1970-01-01T00:00:00.000Z" }],
+    });
   });
 
   it("takes the locale from the command line or the config file", async () => {

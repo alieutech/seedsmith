@@ -11,7 +11,7 @@ import {
   type PrismaDatamodel,
   type PrismaModelPlan,
 } from "./datamodel";
-import { createRowEngine } from "./engine";
+import { createRowEngine, type RowOwner } from "./engine";
 import { planPrismaRelations } from "./relations";
 import {
   orderModels,
@@ -156,7 +156,7 @@ async function runSeed(
   const run = async (client: any) => {
     // Rows made in this run, per model
     const made: Record<string, Record<string, any>[]> = {};
-    const { delegateFor, insertRow, keyRows, connect } = createRowEngine({
+    const { delegateFor, insertRows, keyRows, connect } = createRowEngine({
       client,
       plans,
       canCreate: (model) => included.has(model),
@@ -200,30 +200,26 @@ async function runSeed(
 
       // One entry per row: the parent it belongs to, if a relation says so
       const childRule = childRules.find((r) => r.child === plan.name);
-      const owners: (Record<string, any> | undefined)[] = childRule
+      const owners: (RowOwner | undefined)[] = childRule
         ? (made[childRule.parent] ?? []).flatMap((row) =>
-            Array(pickCount(childRule.range)).fill(row),
+            Array(pickCount(childRule.range)).fill({
+              relation: childRule.relation,
+              row,
+            }),
           )
         : Array(countForModel).fill(undefined);
 
+      let rows: (Record<string, any> | null)[];
+      try {
+        rows = await insertRows(plan, owners);
+      } catch (e: any) {
+        throw new Error(
+          `Failed to insert into '${plan.name}'. ${e?.message || e}`,
+        );
+      }
       let inserted = 0;
-      for (const owner of owners) {
-        let created;
-        try {
-          created = await insertRow(
-            plan,
-            0,
-            undefined,
-            childRule && owner
-              ? { relation: childRule.relation, row: owner }
-              : undefined,
-          );
-        } catch (e: any) {
-          throw new Error(
-            `Failed to insert into '${plan.name}'. ${e?.message || e}`,
-          );
-        }
-        if (!created && owner) {
+      for (const [i, created] of rows.entries()) {
+        if (!created && owners[i]) {
           warnOnce(
             `Some '${childRule!.parent}' rows got fewer '${plan.name}' rows than asked for: ` +
               `could not generate more that satisfy its unique constraints.`,

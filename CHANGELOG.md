@@ -1,12 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Added
 
 - `locale` option for `seedDatabase`, `seedPrisma`, factories and `seed.config.js`, and `--locale` for the CLI: names, places, phone numbers and companies of a language or country, such as `fr` or `pt_BR`.
 - `en_GM`, a locale for The Gambia: names, towns with their regions, streets, `+220` phone numbers and the dalasi.
 - `locale` also accepts your own lists of names, places, streets, phone formats and companies.
+- `--out <file>` saves the generated documents as JSON instead of writing them to the database.
+
+### Changed
+
+- Seeding is much faster: documents are written in bulk, and refs no longer take two queries each. Mongoose models with save, validate or insertMany hooks are still saved one by one, so the hooks run. With Prisma this needs a database that can return the created rows (PostgreSQL, CockroachDB or SQLite), a client without extensions or middleware, and a model that does not refer to itself.
+- Dates in one document follow each other: `updatedAt` is not before `createdAt`, `endDate` not before `startDate`, `deliveredAt` not before `shippedAt`. The same `seed` can therefore give different dates than 0.5.0.
+- The summary for Mongoose counts documents that were created because a required ref needed one.
+
+### Fixed
+
+- Mongoose models that refer to each other, such as a post with a required author and a user with an optional favorite post, could not be seeded. The optional ref is left empty when the document it needs cannot exist yet.
 
 ## 0.5.0
 

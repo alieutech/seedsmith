@@ -1,3 +1,4 @@
+import { orderDates } from "../dates";
 import { faker } from "../random";
 import { generateValue } from "../mongoose/generateValue";
 import type { FieldDescriptor } from "../mongoose/extractSchema";
@@ -13,6 +14,10 @@ import type { PrismaModelPlan, PrismaRelation } from "./datamodel";
 const MAX_UNIQUE_RETRIES = 50;
 const MAX_STUB_DEPTH = 5;
 const KEY_CACHE_LIMIT = 1000;
+
+// Rows per bulk insert, and the values they may hold together: databases limit both
+const BULK_ROWS = 500;
+const BULK_VALUES = 10000;
 
 const noRefs = async () => null;
 
@@ -64,6 +69,12 @@ export interface RowEngineOptions {
 export interface RowOwner {
   relation: PrismaRelation;
   row: Record<string, any>;
+}
+
+/** Generated data that has yet to be written, with its place among the model's rows */
+interface PreparedRow {
+  data: Record<string, any>;
+  index: number;
 }
 
 /** Builds and inserts rows for Prisma models, keeping foreign keys valid. */
@@ -193,6 +204,13 @@ export function createRowEngine(opts: RowEngineOptions) {
       const val = await generateField(field, ctx);
       if (val !== undefined) row[field.path] = val;
     }
+    orderDates(
+      plan.fields,
+      (path) => row[path],
+      (path, date) => {
+        row[path] = date;
+      },
+    );
     for (const rel of plan.relations) {
       // An overridden foreign key decides the relation
       if (rel.from.some(overridden)) continue;
@@ -232,24 +250,85 @@ export function createRowEngine(opts: RowEngineOptions) {
     return row;
   };
 
+  /** Whether rows can be inserted in bulk without skipping anything of the user's. */
+  const canInsertInBulk = (plan: PrismaModelPlan) => {
+    if (opts.simulate) return false;
+    // Rows that point at rows of their own model need those to exist first
+    if (plan.relations.some((rel) => rel.target === plan.name)) return false;
+    // Extensions and middleware may act on `create`, for example to hash a password
+    if (client._extensions?.isEmpty?.() !== true) return false;
+    if (client._middlewares?._middlewares?.length) return false;
+    // Only some databases can return the rows, whose ids are needed for relations
+    return typeof delegateFor(plan).createManyAndReturn === "function";
+  };
+
+  /**
+   * Inserts a row for each owner, in bulk where possible. The result has null
+   * for each row that could not be made unique, and stops after one without an owner.
+   */
+  const insertRows = async (
+    plan: PrismaModelPlan,
+    owners: (RowOwner | undefined)[],
+  ) => {
+    const rows: (Record<string, any> | null)[] = [];
+    const oneByOne = async (list: (RowOwner | undefined)[]) => {
+      for (const owner of list) {
+        const row = await insertRow(plan, 0, undefined, owner);
+        rows.push(row);
+        if (!row && !owner) return false;
+      }
+      return true;
+    };
+    let bulk = canInsertInBulk(plan);
+    const columns = Math.max(1, plan.fieldNames.length);
+    const size = Math.max(1, Math.min(BULK_ROWS, Math.floor(BULK_VALUES / columns)));
+    for (let from = 0; from < owners.length; from += size) {
+      const chunk = owners.slice(from, from + size);
+      if (bulk && chunk.length > 1) {
+        const prepared: PreparedRow[] = [];
+        for (const owner of chunk) {
+          const index = nextIndex(plan);
+          const data = await buildRow(plan, 0, index, undefined, true, owner);
+          prepared.push({ data, index });
+        }
+        try {
+          const created = await delegateFor(plan).createManyAndReturn({
+            data: prepared.map((row) => row.data),
+          });
+          keyCache.get(plan.name)?.push(...created);
+          rows.push(...created);
+          continue;
+        } catch (err: any) {
+          // All or nothing: none of these rows were written, so use them one by one
+          if (!isUniqueViolation(err)) bulk = false;
+          for (const [i, row] of prepared.entries()) {
+            const created = await insertRow(plan, 0, undefined, chunk[i], row);
+            rows.push(created);
+            if (!created && !chunk[i]) return rows;
+          }
+          continue;
+        }
+      }
+      if (!(await oneByOne(chunk))) return rows;
+    }
+    return rows;
+  };
+
   // Returns null when no unique row could be generated
   async function insertRow(
     plan: PrismaModelPlan,
     depth: number,
     callOverrides?: Record<string, FieldOverride>,
     owner?: RowOwner,
+    prepared?: PreparedRow,
   ): Promise<Record<string, any> | null> {
     const delegate = delegateFor(plan);
-    const index = nextIndex(plan);
+    const index = prepared?.index ?? nextIndex(plan);
     for (let attempt = 0; attempt < MAX_UNIQUE_RETRIES; attempt++) {
-      const data = await buildRow(
-        plan,
-        depth,
-        index,
-        callOverrides,
-        true,
-        owner,
-      );
+      const data =
+        prepared && attempt === 0
+          ? prepared.data
+          : await buildRow(plan, depth, index, callOverrides, true, owner);
       try {
         const created = opts.simulate
           ? await simulateCreate(plan, data)
@@ -286,5 +365,5 @@ export function createRowEngine(opts: RowEngineOptions) {
     });
   };
 
-  return { delegateFor, nextIndex, buildRow, insertRow, keyRows, connect };
+  return { delegateFor, nextIndex, buildRow, insertRow, insertRows, keyRows, connect };
 }
