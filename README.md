@@ -16,7 +16,7 @@ A Node.js + TypeScript CLI and library that auto-generates seed data for MongoDB
 - 📦 Works with Mongoose and with Prisma (reads your Prisma schema directly)
 - 🎲 Deterministic seeding via seed option
 - 🔄 Transaction support
-- 🎯 Smart field-name mapping (email, phone, price, etc.)
+- 🎯 Realistic values from field names: emails, addresses, companies, prices, birth dates and [many more](#realistic-values)
 - ✏️ Per-field overrides: fixed values or your own generator functions
 - 👀 Dry run: preview the generated documents without writing anything
 - ⚡ Zero-config CLI: detects Prisma or Mongoose, reads `.env`, loads TypeScript models
@@ -268,6 +268,18 @@ summary.inserted; // { User: 0, Post: 0 }
 
 - Mongoose documents are validated the way a save would validate them, so a schema the generator cannot satisfy fails in the dry run too. Unique-index collisions are not detected.
 - With Prisma, existing rows are still read so relations can point at them. Keys the database would generate (autoincrement ids, uuids) are shown as placeholders.
+
+## Realistic values
+
+SeedSmith picks values by reading field names, in `camelCase`, `snake_case` or `kebab-case`:
+
+- **Endings count.** `shippingZipCode` and `zip_code` both get a zip code, `unitPrice` a price, `companyLogoUrl` an image URL.
+- **One document is about one person.** `firstName`, `lastName`, `name`, `email` and `username` agree with each other. `managerName` and `managerEmail` describe someone else, and also agree.
+- **Models matter.** `name` is a product name in `Product`, a department in `Category`, a company in `Brand` and a person in `User`.
+- **Numbers and dates too**, such as `latitude`, `quantity`, `discount`, `dateOfBirth` and `expiresAt`.
+- **Emails use reserved domains** (`example.com`, `example.org`, `example.net`), so a test never writes to a real inbox.
+
+Schema rules win: `enum`, `match`, `min`, `max` and length limits are respected. A name SeedSmith does not know gets a few plain words; use an override for those.
 
 ## Overrides
 

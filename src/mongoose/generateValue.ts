@@ -1,13 +1,20 @@
 import type mongoose from "mongoose";
 import { faker } from "@faker-js/faker";
 import type { FieldDescriptor } from "./extractSchema";
+import {
+  dateForName,
+  extendText,
+  generateNamedString,
+  numberRangeForName,
+  type NameContext,
+} from "./fieldNames";
 
 // Resolves to null when the referenced model has no documents and cannot be seeded
 export type RefResolver = (
   refModel: string
 ) => Promise<mongoose.Types.ObjectId | null>;
 
-export interface GenerateOptions {
+export interface GenerateOptions extends NameContext {
   /** Leave ref fields unset (used for stubs, to avoid infinite recursion) */
   skipRefs?: boolean;
   warn?: (message: string) => void;
@@ -19,11 +26,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function mongooseTypes(): typeof mongoose.Types {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require("mongoose").Types;
-}
-
-function lastPathSegment(path: string): string {
-  const parts = path.split(".");
-  return parts[parts.length - 1].toLowerCase();
 }
 
 export function setDeep(
@@ -39,49 +41,6 @@ export function setDeep(
     cur = cur[key];
   }
   cur[parts[parts.length - 1]] = value;
-}
-
-function generateStringForName(name: string): string {
-  switch (name) {
-    case "email": {
-      const e = faker.internet.email();
-      const [local, domain] = e.split("@");
-      const suffix = faker.string.alphanumeric(6).toLowerCase();
-      return `${local}+${suffix}@${domain}`;
-    }
-    case "password":
-      return faker.internet.password({ length: 12 });
-    case "username":
-      return faker.internet.username();
-    case "name":
-    case "fullname":
-      return `${faker.person.firstName()} ${faker.person.lastName()}`;
-    case "firstname":
-    case "first_name":
-      return faker.person.firstName();
-    case "lastname":
-    case "last_name":
-      return faker.person.lastName();
-    case "phone":
-    case "phonenumber":
-      return faker.phone.number();
-    case "url":
-      return faker.internet.url();
-    case "avatar":
-      return faker.image.avatar();
-    case "title":
-      return faker.lorem.sentence({ min: 2, max: 6 });
-    case "description":
-      return faker.lorem.paragraph();
-    case "address":
-      return faker.location.streetAddress();
-    case "city":
-      return faker.location.city();
-    case "country":
-      return faker.location.country();
-    default:
-      return faker.lorem.sentence();
-  }
 }
 
 // Best-effort: faker only understands simple patterns, so the result is checked by the caller
@@ -105,8 +64,12 @@ function generateStringForPattern(pattern: RegExp): string | undefined {
 
 function fitLength(value: string, minLength?: number, maxLength?: number) {
   let out = value;
+  // Lengthen text with more text; other values are padded below
+  while (minLength !== undefined && out.length < minLength && out.includes(" ")) {
+    out = extendText(out);
+  }
   if (maxLength !== undefined && out.length > maxLength) {
-    out = out.slice(0, maxLength);
+    out = out.slice(0, maxLength).trimEnd();
   }
   if (minLength !== undefined && out.length < minLength) {
     out += faker.string.alpha(minLength - out.length);
@@ -114,14 +77,18 @@ function fitLength(value: string, minLength?: number, maxLength?: number) {
   return out;
 }
 
-function generateString(field: FieldDescriptor): string {
+function generateString(field: FieldDescriptor, ctx: NameContext): string {
   const { minLength, maxLength } = field;
   // Drop the global/sticky flags so repeated test() calls are stateless
   const match = field.match
     ? new RegExp(field.match.source, field.match.flags.replace(/[gy]/g, ""))
     : undefined;
 
-  let value = generateStringForName(lastPathSegment(field.path));
+  let value = generateNamedString(field.path, ctx, maxLength);
+  // Prefer a value that fits over one that has to be cut
+  for (let i = 0; i < 10 && maxLength !== undefined && value.length > maxLength; i++) {
+    value = generateNamedString(field.path, ctx, maxLength);
+  }
   if (match && !match.test(value)) {
     value = generateStringForPattern(match) ?? value;
   }
@@ -131,23 +98,10 @@ function generateString(field: FieldDescriptor): string {
 }
 
 function generateNumber(field: FieldDescriptor): number {
-  let lo = 0;
-  let hi = 10000;
-  let step: number | undefined;
-  switch (lastPathSegment(field.path)) {
-    case "price":
-    case "amount":
-    case "total":
-    case "cost":
-      [lo, hi, step] = [1, 1000, 0.01];
-      break;
-    case "age":
-      [lo, hi] = [18, 80];
-      break;
-    case "rating":
-      [lo, hi, step] = [0, 5, 0.1];
-      break;
-  }
+  const range = numberRangeForName(field.path);
+  let lo = range?.min ?? 0;
+  let hi = range?.max ?? 10000;
+  const step = range?.step;
 
   const min = typeof field.min === "number" ? field.min : undefined;
   const max = typeof field.max === "number" ? field.max : undefined;
@@ -173,7 +127,9 @@ function generateNumber(field: FieldDescriptor): number {
 function generateDate(field: FieldDescriptor): Date {
   const min = field.min instanceof Date ? field.min.getTime() : undefined;
   const max = field.max instanceof Date ? field.max.getTime() : undefined;
-  if (min === undefined && max === undefined) return faker.date.recent();
+  if (min === undefined && max === undefined) {
+    return dateForName(field.path) ?? faker.date.recent();
+  }
 
   const now = Date.now();
   let to = max ?? Math.max(now, (min as number) + 30 * DAY_MS);
@@ -227,7 +183,7 @@ async function generateOne(
 
   switch (instance) {
     case "String":
-      return generateString(field);
+      return generateString(field, opts);
     case "Number":
     case "Double":
       return generateNumber(field);
@@ -248,16 +204,23 @@ async function generateOne(
     }
     case "Decimal128":
       return mongooseTypes().Decimal128.fromString(
-        String(faker.number.float({ min: 0, max: 1000, multipleOf: 0.01 }))
+        String(
+          numberRangeForName(field.path)
+            ? generateNumber(field)
+            : faker.number.float({ min: 0, max: 1000, multipleOf: 0.01 })
+        )
       );
     case "Buffer":
       return Buffer.from(faker.string.alphanumeric(16));
     case "UUID":
       return faker.string.uuid();
     case "Mixed":
-      return { note: faker.lorem.sentence(), tag: faker.word.noun() };
+      return { note: generateNamedString("note"), tag: faker.word.noun() };
     case "Embedded":
-      return buildDocument(field.fields ?? [], resolveRef, opts);
+      return buildDocument(field.fields ?? [], resolveRef, {
+        ...opts,
+        parents: [...(opts.parents ?? []), ...field.path.split(".")],
+      });
     case "Map": {
       const of: FieldDescriptor = field.of ?? {
         path: field.path,
@@ -309,7 +272,11 @@ export async function generateValue(
 
   const arr: any[] = [];
   for (let i = 0; i < len; i++) {
-    const val = await generateValue(item, resolveRef, opts);
+    // Each item is about someone else
+    const val = await generateValue(item, resolveRef, {
+      ...opts,
+      people: new Map(),
+    });
     if (val !== undefined) arr.push(val);
   }
   return arr;
@@ -333,6 +300,7 @@ export async function buildDocument(
   skip?: (path: string) => boolean
 ): Promise<Record<string, any>> {
   const doc: Record<string, any> = {};
+  opts = { ...opts, people: opts.people ?? new Map() };
   for (const field of fields) {
     if (skip?.(field.path)) continue;
     let val: any;

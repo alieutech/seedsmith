@@ -228,7 +228,7 @@ export async function seedDatabase(
     const doc = await buildDocument(
       descriptors[name].fields,
       refResolver,
-      { ...genOptions, ...opts },
+      { ...genOptions, ...opts, model: name },
       (path) =>
         isOverridden(path, modelOverrides) ||
         // The id column of another ORM is its own business
@@ -398,7 +398,10 @@ export async function seedDatabase(
         fields: FieldDescriptor[],
       ) => {
         for (const field of fields) {
-          const val = await generateField(field, refResolver, genOptions);
+          const val = await generateField(field, refResolver, {
+            ...genOptions,
+            model: name,
+          });
           if (val !== undefined) setDeep(d, field.path, val);
         }
         // override functions get another chance to produce a unique value

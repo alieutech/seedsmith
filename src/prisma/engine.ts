@@ -1,6 +1,7 @@
 import { faker } from "@faker-js/faker";
 import { generateValue } from "../mongoose/generateValue";
 import type { FieldDescriptor } from "../mongoose/extractSchema";
+import type { NameContext } from "../mongoose/fieldNames";
 import {
   applyOverrides,
   type FieldOverride,
@@ -14,7 +15,10 @@ const KEY_CACHE_LIMIT = 1000;
 
 const noRefs = async () => null;
 
-async function generateField(field: FieldDescriptor): Promise<any> {
+async function generateField(
+  field: FieldDescriptor,
+  ctx: NameContext,
+): Promise<any> {
   const one = (instance: string) => {
     switch (instance) {
       case "ObjectIdString":
@@ -32,7 +36,7 @@ async function generateField(field: FieldDescriptor): Promise<any> {
       return Array.from({ length: len }, () => one(field.item!.instance));
     }
   }
-  return one(field.instance) ?? generateValue(field, noRefs);
+  return one(field.instance) ?? generateValue(field, noRefs, ctx);
 }
 
 function isUniqueViolation(err: any): boolean {
@@ -171,9 +175,10 @@ export function createRowEngine(opts: RowEngineOptions) {
       Object.prototype.hasOwnProperty.call(modelOverrides, field);
 
     const row: Record<string, any> = {};
+    const ctx: NameContext = { model: plan.name, people: new Map() };
     for (const field of plan.fields) {
       if (overridden(field.path)) continue;
-      const val = await generateField(field);
+      const val = await generateField(field, ctx);
       if (val !== undefined) row[field.path] = val;
     }
     for (const rel of plan.relations) {

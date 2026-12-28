@@ -4,11 +4,16 @@
 
 ### Added
 
+- Realistic values for many more field names, such as `street`, `state`, `slug`, `zipCode`, `company`, `jobTitle`, `imageUrl`, `latitude`, `quantity` and `dateOfBirth`. Names are matched by their ending, so `shippingZipCode` and `zip_code` work too.
+- Names, emails and usernames in one document belong to the same person.
+- `name` and `title` depend on the model: a product name in `Product`, a company in `Brand`.
 - `parsePrismaSchema(text)` reads a datamodel from the text of a Prisma schema.
 - String, Number, BigInt and other custom `_id` types are generated.
 
 ### Changed
 
+- Generated data differs from earlier versions, also for the same `seed`. Text is made of English words instead of Latin.
+- Emails use `example.com`, `example.org` and `example.net` instead of real mail providers.
 - CLI: unknown options, missing values and stray arguments are errors. They were ignored, so a typo such as `--dryrun` wrote to the database. `--flag=value` is accepted.
 - `dropBeforeSeed` empties MongoDB collections instead of dropping them. Dropping also removed their unique indexes. With `useTransactions`, the deletion is part of the transaction.
 - An optional ref that is not an ObjectId is left empty when it cannot be resolved, as ObjectId refs are.

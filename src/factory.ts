@@ -142,7 +142,7 @@ export function createFactory(
     const data = await buildDocument(
       descriptor.fields,
       resolveRef,
-      { warn: warnOnce },
+      { warn: warnOnce, model: name },
       (path) => isOverridden(path, modelOverrides),
     );
     await applyOverrides(data, modelOverrides, { model: name, index });
