@@ -108,7 +108,7 @@ function readField(
   const field: PrismaField = {
     name,
     kind,
-    type,
+    type: kind === "unsupported" ? "Unsupported" : type,
     isList: Boolean(list),
     isRequired: !optional,
     isUnique: hasAttribute(attributes, "unique"),

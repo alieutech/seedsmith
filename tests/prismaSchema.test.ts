@@ -67,7 +67,7 @@ describe("parsePrismaSchema", () => {
     expect(field("User", "role")).toMatchObject({ kind: "enum", type: "Role" });
     expect(field("User", "tags")).toMatchObject({ isList: true });
     expect(field("User", "ref").nativeType[0]).toBe("Uuid");
-    expect(field("User", "geo")).toMatchObject({ kind: "unsupported", isRequired: false });
+    expect(field("User", "geo")).toMatchObject({ kind: "unsupported", type: "Unsupported", isRequired: false });
     expect(field("User", "touched")).toMatchObject({ isUpdatedAt: true });
   });
 
