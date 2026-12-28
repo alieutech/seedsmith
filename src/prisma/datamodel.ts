@@ -12,6 +12,7 @@ export interface PrismaField {
   hasDefaultValue?: boolean;
   isGenerated?: boolean;
   isUpdatedAt?: boolean;
+  relationName?: string;
   relationFromFields?: readonly string[];
   relationToFields?: readonly string[];
   nativeType?: readonly [string, readonly any[]] | null;
@@ -39,11 +40,20 @@ export interface PrismaDatamodel {
 }
 
 export interface PrismaRelation {
+  field: string; // the relation field on this model
+  relationName?: string;
   target: string;
   from: string[]; // foreign key fields on this model
   to: string[]; // referenced fields on the target model
   required: boolean;
   unique: boolean; // one-to-one: each target row can be used once
+}
+
+/** A relation field without a foreign key of its own; if there is one, it is on the other side */
+export interface PrismaListField {
+  name: string;
+  target: string;
+  relationName?: string;
 }
 
 export interface PrismaModelPlan {
@@ -54,6 +64,8 @@ export interface PrismaModelPlan {
   databaseKeys: { name: string; type: string }[];
   fields: FieldDescriptor[]; // fields SeedSmith generates values for
   relations: PrismaRelation[];
+  lists: PrismaListField[];
+  idField?: string; // set when the id is a single field
 }
 
 function normalize(datamodel: PrismaDatamodel) {
@@ -144,6 +156,8 @@ export function planModels(
       from.forEach((f) => foreignKeys.add(f));
       const single = from.length === 1 ? byName.get(from[0]) : undefined;
       relations.push({
+        field: field.name,
+        relationName: field.relationName,
         target: field.type,
         from: [...from],
         to: [...(field.relationToFields ?? [])],
@@ -188,24 +202,20 @@ export function planModels(
         .map((f) => ({ name: f.name, type: f.type })),
       fields,
       relations,
+      lists: model.fields
+        .filter(
+          (f) => f.kind === "object" && !f.relationFromFields?.length,
+        )
+        .map((f) => ({
+          name: f.name,
+          target: f.type,
+          relationName: f.relationName,
+        })),
+      idField:
+        model.fields.find((f) => f.isId)?.name ??
+        (model.primaryKey?.fields.length === 1
+          ? model.primaryKey.fields[0]
+          : undefined),
     };
   });
-}
-
-// Order models so that relation targets are seeded before the models that point at them
-export function orderPlans(plans: PrismaModelPlan[]): PrismaModelPlan[] {
-  const byName = new Map(plans.map((p) => [p.name, p]));
-  const ordered: PrismaModelPlan[] = [];
-  const seen = new Set<string>();
-  const visit = (plan: PrismaModelPlan) => {
-    if (seen.has(plan.name)) return;
-    seen.add(plan.name);
-    for (const rel of plan.relations) {
-      const target = byName.get(rel.target);
-      if (target) visit(target);
-    }
-    ordered.push(plan);
-  };
-  plans.forEach(visit);
-  return ordered;
 }

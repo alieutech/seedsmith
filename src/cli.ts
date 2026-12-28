@@ -4,9 +4,11 @@ import readline from "readline";
 import util from "util";
 import { seedDatabase, type SeedOptions, type SeedSummary } from "./seed";
 import { seedPrisma } from "./prisma/seedPrisma";
+import { resolveDatamodel } from "./prisma/schemaText";
 import {
   getArg,
   hasFlag,
+  normalizeArgv,
   resolveCliOptions,
   USAGE,
   type CliOptions,
@@ -18,6 +20,7 @@ import {
   findConfigFile,
   MODEL_DIRS,
   readPrismaDatabaseUrl,
+  readPrismaSchema,
   type Orm,
   type ProjectInfo,
 } from "./project/detect";
@@ -57,6 +60,12 @@ async function loadConfig(cwd: string): Promise<Record<string, any>> {
   } catch (e: any) {
     throw new CliError(`Could not load ${name}. ${e?.message || e}`);
   }
+}
+
+function writeAction(options: SeedOptions): string {
+  return options.dropBeforeSeed
+    ? "DELETE all existing data for the seeded models, then write to"
+    : "write to";
 }
 
 /** Auto-detected databases that are not local need a yes before anything is written. */
@@ -128,7 +137,7 @@ async function runMongoose(
     );
     // A connection string the user typed or configured is taken as intended
     if (foundIn && !target.local && !options.dryRun) {
-      await confirmTarget(target.display, "write to", cli.yes);
+      await confirmTarget(target.display, writeAction(options), cli.yes);
     }
   }
 
@@ -149,6 +158,13 @@ async function runPrisma(
 ): Promise<SeedSummary> {
   let client: any = config.prismaClient;
   let datamodel: any;
+  if (client && cli.uri) {
+    throw new CliError(
+      "A connection string (--uri, or `uri` in the config file) cannot be combined with `prismaClient`: " +
+        "the client is already set up with its own database. Remove one of the two.",
+    );
+  }
+  const configuredClient = Boolean(client);
   if (typeof client === "function") client = await client();
 
   if (!client) {
@@ -190,13 +206,28 @@ async function runPrisma(
       found?.variable ? ` (from ${found.variable})` : ""
     }`,
   );
+  if (configuredClient) {
+    console.log(
+      "          Using `prismaClient` from the config file; if it sets its own connection, that one is used instead.",
+    );
+  }
   if (!cli.uri && !target?.local && !options.dryRun) {
-    await confirmTarget(target?.display ?? "the configured database", "write to", cli.yes);
+    await confirmTarget(
+      target?.display ?? "the configured database",
+      writeAction(options),
+      cli.yes,
+    );
   }
 
   try {
     return await seedPrisma(client, {
-      datamodel,
+      datamodel: resolveDatamodel(
+        client,
+        datamodel,
+        project.prismaSchema
+          ? readPrismaSchema(cwd, project.prismaSchema)
+          : undefined,
+      ),
       docsPerModel: options.docsPerModel,
       includeModels: options.includeModels,
       excludeModels: options.excludeModels,
@@ -204,6 +235,7 @@ async function runPrisma(
       useTransactions: options.useTransactions,
       seed: options.seed,
       overrides: options.overrides,
+      relations: options.relations,
       dryRun: options.dryRun,
       verbose: options.verbose,
       logger: options.logger,
@@ -234,10 +266,16 @@ function printSummary(summary: SeedSummary) {
 }
 
 async function main() {
-  const argv = process.argv.slice(2);
+  let argv = process.argv.slice(2);
   if (hasFlag(argv, "--help", "-h")) {
     console.log(USAGE);
     return;
+  }
+
+  try {
+    argv = normalizeArgv(argv);
+  } catch (e: any) {
+    throw new CliError(`${e?.message || e}\nRun 'seedsmith --help' for the list of options.`);
   }
 
   const cwd = process.cwd();
@@ -295,7 +333,11 @@ async function main() {
 }
 
 main().catch((err) => {
-  if (err instanceof CliError) console.error(`seedsmith: ${err.message}`);
-  else console.error(err);
+  const message = String(err?.message ?? err);
+  // SeedSmith's own errors say what is wrong; the stack only helps with --verbose
+  const explained = err instanceof CliError || message.startsWith("SeedSmith: ");
+  if (explained && !process.argv.includes("--verbose")) {
+    console.error(`seedsmith: ${message.replace(/^(SeedSmith: )+/, "")}`);
+  } else console.error(err);
   process.exit(1);
 });

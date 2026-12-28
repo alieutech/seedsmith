@@ -1,4 +1,4 @@
-import { resolveCliOptions } from "../src/cliOptions";
+import { normalizeArgv, resolveCliOptions } from "../src/cliOptions";
 
 describe("resolveCliOptions", () => {
   const fileConfig = {
@@ -58,5 +58,29 @@ describe("resolveCliOptions", () => {
 
   it("detects --help", () => {
     expect(resolveCliOptions(["-h"]).help).toBe(true);
+  });
+});
+
+describe("normalizeArgv", () => {
+  it("accepts every documented form, and splits --flag=value", () => {
+    expect(
+      normalizeArgv(["--count=2", "-i", "A,B", "--uri=mongodb://h/db?a=b", "--dry-run", "-y"]),
+    ).toEqual(["--count", "2", "-i", "A,B", "--uri", "mongodb://h/db?a=b", "--dry-run", "-y"]);
+    expect(normalizeArgv(["init", "--force", "--orm", "prisma"])).toEqual([
+      "init", "--force", "--orm", "prisma",
+    ]);
+    // Left for the count check, which explains it better
+    expect(normalizeArgv(["-c", "-1"])).toEqual(["-c", "-1"]);
+  });
+
+  it("rejects what it does not understand", () => {
+    expect(() => normalizeArgv(["--dryrun"])).toThrow(
+      "Unknown option '--dryrun'. Did you mean '--dry-run'?",
+    );
+    expect(() => normalizeArgv(["-x"])).toThrow("Unknown option '-x'.");
+    expect(() => normalizeArgv(["User"])).toThrow("Unexpected argument 'User'.");
+    expect(() => normalizeArgv(["--uri", "--dry-run"])).toThrow("--uri expects a value.");
+    expect(() => normalizeArgv(["--count"])).toThrow("--count expects a value.");
+    expect(() => normalizeArgv(["--drop=no"])).toThrow("--drop does not take a value.");
   });
 });

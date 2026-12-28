@@ -16,8 +16,9 @@ A Node.js + TypeScript CLI and library that auto-generates seed data for MongoDB
 - 📦 Works with Mongoose and with Prisma (reads your Prisma schema directly)
 - 🎲 Deterministic seeding via seed option
 - 🔄 Transaction support
-- 🎯 Smart field-name mapping (email, phone, price, etc.)
+- 🎯 Realistic values from field names: emails, addresses, companies, prices, birth dates and [many more](#realistic-values)
 - ✏️ Per-field overrides: fixed values or your own generator functions
+- 🌳 Relationship control: "each user has 3 to 5 posts"
 - 👀 Dry run: preview the generated documents without writing anything
 - ⚡ Zero-config CLI: detects Prisma or Mongoose, reads `.env`, loads TypeScript models
 - 🧪 Factories for tests: create one valid document on demand
@@ -90,6 +91,8 @@ seedsmith --orm prisma
 
 `seedsmith init` accepts `--orm` and `--force` (overwrite an existing config file).
 
+Values can also be written as `--count=25`. An option SeedSmith does not know is an error, and nothing is seeded.
+
 ### Optional config file
 
 `seed.config.js` in your project root sets defaults; flags override them. `seedsmith init` creates one for you. It can also be `seed.config.cjs`, `.mjs` or `.ts`.
@@ -108,7 +111,7 @@ module.exports = {
 };
 ```
 
-For Prisma, if your client needs constructor options (a driver adapter, for example) or is generated to a custom folder, hand it to the CLI:
+For Prisma, if your client needs constructor options (a driver adapter, for example) or is generated to a custom folder, hand it to the CLI. The client brings its own connection, so this cannot be combined with `--uri` or `uri`:
 
 ```js
 module.exports = {
@@ -156,7 +159,7 @@ import { seedPrisma } from "@alieutech/seedsmith";
 const prisma = new PrismaClient();
 
 const summary = await seedPrisma(prisma, {
-  datamodel: Prisma.dmmf.datamodel, // optional: read from the client if omitted
+  datamodel: Prisma.dmmf.datamodel, // optional: read from the client if omitted or incomplete
   docsPerModel: 10, // or { User: 50, Post: 100 }
   includeModels: ["User", "Post"], // Prisma model names
   dropBeforeSeed: true, // deleteMany on the seeded models, dependents first
@@ -174,10 +177,10 @@ How it handles your schema:
 - Foreign keys point at real rows. Related models are seeded first; if a required relation has no row to point at, one is created (and counted in the summary).
 - One-to-one relations get a different target row each time.
 - Optional relations are left empty when there is nothing to point at, including self relations on the first rows.
-- Implicit many-to-many relations (lists on both sides, no foreign key) are not linked.
+- Implicit many-to-many relations (lists on both sides, no foreign key) get 1 to 3 links per row; use [`relations`](#relationships) to change that. A model linked to itself is left alone unless you ask for it.
 - If a model's unique constraints cannot be satisfied after a few attempts, seeding of that model stops with a warning.
 
-Verified against Prisma 6 with SQLite. On PostgreSQL, a unique-constraint collision inside a transaction aborts the transaction, so prefer `useTransactions: false` there.
+Verified against Prisma 7 with SQLite. If a client does not carry its schema, pass `datamodel: parsePrismaSchema(text)` with the text of your schema file. On PostgreSQL, a unique-constraint collision inside a transaction aborts the transaction, so prefer `useTransactions: false` there.
 
 ### Prisma adapter for `seedDatabase` (legacy)
 
@@ -200,7 +203,7 @@ await seedDatabase(mongoose, {
   docsPerModel: 20, // or { User: 50, Post: 100 }
   includeModels: ["User", "Post"], // filter models
   excludeModels: ["Log"], // exclude models
-  dropBeforeSeed: true, // drop collections first
+  dropBeforeSeed: true, // empty the collections first, keeping their indexes
   useTransactions: true, // wrap in transaction
   seed: 12345, // deterministic faker seed
   verbose: true, // detailed logging
@@ -267,6 +270,49 @@ summary.inserted; // { User: 0, Post: 0 }
 - Mongoose documents are validated the way a save would validate them, so a schema the generator cannot satisfy fails in the dry run too. Unique-index collisions are not detected.
 - With Prisma, existing rows are still read so relations can point at them. Keys the database would generate (autoincrement ids, uuids) are shown as placeholders.
 
+## Relationships
+
+By default every model gets the same number of documents, linked at random. Use `relations` to say how many each parent has. It works in `seedDatabase`, `seedPrisma` and `seed.config.js`:
+
+```js
+// seed.config.js
+module.exports = {
+  docsPerModel: { User: 10, Tag: 15 },
+  relations: {
+    User: { Post: { min: 3, max: 5 } }, // each user has 3 to 5 posts
+    Post: {
+      Comment: { min: 0, max: 8 }, // each post has up to 8 comments
+      tags: 3, // each post links to 3 different tags
+    },
+  },
+};
+```
+
+The outer key is the parent model. The inner key is one of:
+
+- **The related model**, such as `Post`.
+- **The related model and its field**, such as `"Post.author"`, when it refers to the parent more than once (`author` and `editor`).
+- **A field on the parent** that holds the relation: a Prisma relation field, a Mongoose virtual, or an array of refs.
+
+Good to know:
+
+- The number of children follows from their parents, so `docsPerModel` and `--count` do not apply to them. Parents are the documents created in this run.
+- Only one parent can decide how many children there are. In the example, a comment's author is a random user.
+- For arrays of refs and many-to-many relations the count is the number of links, each to a different document.
+- When a Mongoose parent also lists its children (`User.posts` next to `Post.author`), that array is filled in to match.
+
+## Realistic values
+
+SeedSmith picks values by reading field names, in `camelCase`, `snake_case` or `kebab-case`:
+
+- **Endings count.** `shippingZipCode` and `zip_code` both get a zip code, `unitPrice` a price, `companyLogoUrl` an image URL.
+- **One document is about one person.** `firstName`, `lastName`, `name`, `email` and `username` agree with each other. `managerName` and `managerEmail` describe someone else, and also agree.
+- **Models matter.** `name` is a product name in `Product`, a department in `Category`, a company in `Brand` and a person in `User`.
+- **Numbers and dates too**, such as `latitude`, `quantity`, `discount`, `dateOfBirth` and `expiresAt`.
+- **Emails use reserved domains** (`example.com`, `example.org`, `example.net`), so a test never writes to a real inbox.
+
+Schema rules win: `enum`, `match`, `min`, `max` and length limits are respected. A name SeedSmith does not know gets a few plain words; use an override for those.
+
 ## Overrides
 
 By default SeedSmith guesses a value from each field's type and name. Use `overrides` to decide specific fields yourself, with a fixed value or a function. It works the same in `seedDatabase`, `seedPrisma` and `seed.config.js`:
@@ -303,7 +349,10 @@ module.exports = {
 - Types: String, Number, Boolean, Date, ObjectId, Decimal128, Buffer, UUID, BigInt, Mixed, Map, arrays of any of these, nested subdocuments and arrays of subdocuments. Fields of any other type are left unset with a warning.
 - Validators: `enum`, `min`, `max`, `minlength`, `maxlength`. `match` is best-effort: simple patterns such as `/^\d{5}$/` are satisfied; for complex ones the generated value may fail validation.
 - Fields with a schema `default` are left for Mongoose to fill.
-- Refs: referenced models are seeded first. A ref to a model outside the run links to its existing documents; if it has none, optional refs are left empty and required refs get a placeholder id (with a warning).
+- `_id`: String, Number, BigInt and UUID ids are generated; ObjectIds are left to Mongoose.
+- Unique indexes, including compound ones: colliding fields are regenerated a few times before seeding fails.
+- Discriminators: each model is seeded as its own type.
+- Refs of any type follow the `_id` of their target. Referenced models are seeded first. A ref to a model outside the run links to its existing documents; if it has none, optional refs are left empty and required refs get a placeholder id (with a warning).
 
 ## Notes
 

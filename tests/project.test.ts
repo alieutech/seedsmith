@@ -304,6 +304,17 @@ describe("CLI, end to end", () => {
     expect(result.stdout).toMatch(/Nothing was written/);
   });
 
+  it("shows a mistake in the config file without a stack trace", async () => {
+    const dir = typeScriptProject({
+      "seed.config.js": "module.exports = { relations: { User: { Pots: 3 } } };\n",
+    });
+    const result = await cli(dir, "--dry-run");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^seedsmith: `relations.User.Pots` does not name a related model/);
+    expect(result.stderr).not.toMatch(/\n\s+at /);
+    expect((await cli(dir, "--dry-run", "--verbose")).stderr).toMatch(/\n\s+at /);
+  });
+
   it("explains what is missing when there is no connection string", async () => {
     const result = await cli(typeScriptProject());
     expect(result.code).toBe(1);
@@ -321,5 +332,26 @@ describe("CLI, end to end", () => {
     expect(result.stdout).toMatch(/Database: mongodb\+srv:\/\/cluster0\.example\.mongodb\.net\/prod \(from MONGO_URI\)/);
     expect(result.stderr).toMatch(/Refusing to write to .* Re-run with --yes/);
     expect(result.stdout + result.stderr).not.toMatch(/s3cret/);
+  });
+
+  it("says that --drop deletes data before asking for confirmation", async () => {
+    const dir = typeScriptProject({
+      ".env": "MONGO_URI=mongodb+srv://bob:s3cret@cluster0.example.mongodb.net/prod\n",
+    });
+    const result = await cli(dir, "--drop");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/Refusing to DELETE all existing data for the seeded models/);
+  });
+
+  it("refuses a connection string it could not apply to a configured Prisma client", async () => {
+    const dir = project({
+      "package.json": "{}",
+      "seed.config.js":
+        'module.exports = { orm: "prisma", prismaClient: () => { throw new Error("client was created"); } };\n',
+    });
+    const result = await cli(dir, "--uri", "postgresql://localhost/dev");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/cannot be combined with `prismaClient`/);
+    expect(result.stderr).not.toMatch(/client was created/);
   });
 });

@@ -204,4 +204,142 @@ describe("refs, ordering and transactions", () => {
     expect(rows).toHaveLength(2);
     rows.forEach((row) => expect(Object.keys(row).sort()).toEqual(["email", "name"]));
   });
+
+  it("avoids unique collisions inside a transaction, where a retry is impossible", async () => {
+    const Seat = mongoose.model(
+      "Seat",
+      new Schema({ row: Number, code: { type: String, lowercase: true } })
+        .index({ row: 1, code: 1 }, { unique: true }),
+    );
+    await Seat.init();
+    try {
+      await Author.create({ email: "taken@example.com" });
+      const emails = ["taken@example.com", "a@example.com", "a@example.com", "b@example.com"];
+      const codes = ["X", "x", "y"];
+      const summary = await seedDatabase(mongoose, {
+        includeModels: ["Author", "Seat"],
+        docsPerModel: 2,
+        useTransactions: true,
+        overrides: {
+          Author: { email: () => emails.shift() },
+          Seat: { row: 1, code: () => codes.shift() },
+        },
+        logger: collectingLogger(),
+      });
+      expect(summary.inserted).toEqual({ Author: 2, Seat: 2 });
+      expect((await Author.find().lean()).map((a) => a.email).sort()).toEqual([
+        "a@example.com",
+        "b@example.com",
+        "taken@example.com",
+      ]);
+      expect((await Seat.find().lean()).map((d: any) => d.code).sort()).toEqual(["x", "y"]);
+    } finally {
+      await Seat.collection.drop();
+      mongoose.deleteModel("Seat");
+    }
+  });
+
+  it("rolls back when a unique value never succeeds in a transaction", async () => {
+    await expect(
+      seedDatabase(mongoose, {
+        includeModels: ["Author"],
+        docsPerModel: 2,
+        useTransactions: true,
+        overrides: { Author: { email: "same@example.com" } },
+        logger: collectingLogger(),
+      }),
+    ).rejects.toThrow(/duplicate key/);
+    expect(await Author.countDocuments()).toBe(0);
+  });
+
+  // An in-memory stand-in for a Prisma client whose transactions roll back
+  function fakePrisma(options: { failBook?: number } = {}) {
+    let state: Record<string, any[]> = { author: [], book: [] };
+    let bookCreates = 0;
+    const clientFor = (get: () => Record<string, any[]>): any => {
+      const delegate = (name: string) => ({
+        count: async () => get()[name].length,
+        findFirst: async ({ skip }: any) => get()[name][skip],
+        deleteMany: async () => void (get()[name] = []),
+        createMany: async () => {
+          throw new Error("Unknown argument `skipDuplicates`");
+        },
+        create: async ({ data }: any) => {
+          if (name === "book" && ++bookCreates === options.failBook) {
+            throw new Error("book rejected");
+          }
+          // Ids start at 0 on purpose
+          const row = { ...data, id: get()[name].length };
+          get()[name].push(row);
+          return row;
+        },
+      });
+      return { author: delegate("author"), book: delegate("book") };
+    };
+    const prisma = {
+      ...clientFor(() => state),
+      $transaction: async (fn: any) => {
+        const draft = structuredClone(state);
+        const result = await fn(clientFor(() => draft));
+        state = draft;
+        return result;
+      },
+    };
+    return { prisma, rows: () => state };
+  }
+  const prismaModels = { models: [{ name: "author" }, { name: "book" }] };
+
+  it.each([false, true])(
+    "links refs to rows in the adapter's database (transactions: %s)",
+    async (useTransactions) => {
+      await Author.create({ email: "mongo@example.com" });
+      const { prisma, rows } = fakePrisma();
+      await seedDatabase(mongoose, {
+        adapter: createPrismaAdapter(prisma, prismaModels),
+        includeModels: ["Author", "Book"],
+        docsPerModel: { Author: 0, Book: 4 },
+        useTransactions,
+        logger: collectingLogger(),
+      });
+      // One author was created for the refs, in the adapter's database only
+      expect(rows().author).toHaveLength(1);
+      expect(rows().book.map((b) => b.author)).toEqual([0, 0, 0, 0]);
+      expect(await Author.countDocuments()).toBe(1);
+    },
+  );
+
+  it("retries a row the Prisma adapter could not insert instead of dropping it", async () => {
+    const { prisma, rows } = fakePrisma({ failBook: 2 });
+    const logger = collectingLogger();
+    const summary = await seedDatabase(mongoose, {
+      adapter: createPrismaAdapter(prisma, prismaModels),
+      includeModels: ["Author", "Book"],
+      docsPerModel: 3,
+      logger,
+    });
+    expect(summary.inserted).toEqual({ Author: 3, Book: 3 });
+    expect(rows().book).toHaveLength(3);
+    expect(logger.warnings.join()).toMatch(/book rejected/);
+  });
+
+  it("rolls back a Prisma adapter transaction when seeding fails", async () => {
+    const { prisma, rows } = fakePrisma();
+    await expect(
+      seedDatabase(mongoose, {
+        adapter: createPrismaAdapter(prisma, prismaModels),
+        includeModels: ["Author", "Book"],
+        docsPerModel: 2,
+        useTransactions: true,
+        overrides: {
+          Book: {
+            title: () => {
+              throw new Error("boom");
+            },
+          },
+        },
+        logger: collectingLogger(),
+      }),
+    ).rejects.toThrow(/boom/);
+    expect(rows()).toEqual({ author: [], book: [] });
+  });
 });

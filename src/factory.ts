@@ -4,7 +4,7 @@ import { ensureNotProduction } from "./utils/envCheck";
 import { createLogger, type Logger } from "./utils/logger";
 import { extractSchema, type ModelDescriptor } from "./mongoose/extractSchema";
 import { buildDocument } from "./mongoose/generateValue";
-import { fetchRandomId } from "./seed";
+import { fetchRandomId } from "./adapters/mongooseAdapter";
 import {
   applyOverrides,
   isOverridden,
@@ -142,7 +142,7 @@ export function createFactory(
     const data = await buildDocument(
       descriptor.fields,
       resolveRef,
-      { warn: warnOnce },
+      { warn: warnOnce, model: name },
       (path) => isOverridden(path, modelOverrides),
     );
     await applyOverrides(data, modelOverrides, { model: name, index });

@@ -72,6 +72,88 @@ export function hasFlag(argv: string[], ...flags: string[]): boolean {
   return flags.some((flag) => argv.includes(flag));
 }
 
+const VALUE_FLAGS = [
+  "--orm",
+  "--uri",
+  "-u",
+  "--models",
+  "-m",
+  "--count",
+  "-c",
+  "--include",
+  "-i",
+  "--exclude",
+  "-e",
+  "--seed",
+  "--env-file",
+];
+const SWITCHES = [
+  "--drop",
+  "--transactions",
+  "--dry-run",
+  "--yes",
+  "-y",
+  "--verbose",
+  "--force",
+  "--help",
+  "-h",
+];
+
+function suggestFlag(flag: string): string {
+  const simplify = (s: string) => s.replace(/-/g, "").toLowerCase();
+  const typed = simplify(flag);
+  const match = [...VALUE_FLAGS, ...SWITCHES].find((known) => {
+    const name = simplify(known);
+    return (
+      name.length > 2 &&
+      typed.length > 2 &&
+      (name.startsWith(typed) || typed.startsWith(name))
+    );
+  });
+  return match ? ` Did you mean '${match}'?` : "";
+}
+
+/**
+ * Checks the command line before anything runs: an option that is not
+ * understood must not be skipped, since seeding writes to a database.
+ * Returns the arguments with `--flag=value` split into `--flag value`.
+ */
+export function normalizeArgv(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (i === 0 && arg === "init") {
+      out.push(arg);
+      continue;
+    }
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const flag = eq > 0 ? arg.slice(0, eq) : arg;
+    if (SWITCHES.includes(flag)) {
+      if (eq > 0) throw new Error(`${flag} does not take a value.`);
+      out.push(flag);
+      continue;
+    }
+    if (!VALUE_FLAGS.includes(flag)) {
+      throw new Error(
+        flag.startsWith("-")
+          ? `Unknown option '${flag}'.${suggestFlag(flag)}`
+          : `Unexpected argument '${arg}'.`,
+      );
+    }
+    const value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+    if (
+      !value ||
+      value.startsWith("--") ||
+      VALUE_FLAGS.includes(value) ||
+      SWITCHES.includes(value)
+    ) {
+      throw new Error(`${flag} expects a value.`);
+    }
+    out.push(flag, value);
+  }
+  return out;
+}
+
 function parseList(value?: string): string[] | undefined {
   if (!value) return undefined;
   return value

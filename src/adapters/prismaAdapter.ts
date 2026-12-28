@@ -1,4 +1,10 @@
-import type { SeedAdapter, SeedAdapterModel, SeedSession } from "./types";
+import { faker } from "@faker-js/faker";
+import {
+  PartialInsertError,
+  type SeedAdapter,
+  type SeedAdapterModel,
+  type SeedSession,
+} from "./types";
 
 /**
  * Type for Prisma Client instance.
@@ -19,46 +25,61 @@ export interface PrismaModelConfig {
   idField?: string;
 }
 
+const TRANSACTION_TIMEOUT_MS = 10 * 60 * 1000;
+
 /**
- * Wraps a Prisma interactive transaction as a SeedSession.
- * Note: Prisma transactions work differently - they're callback-based.
- * This session collects operations to run in a single transaction.
+ * Holds a Prisma interactive transaction open as a SeedSession.
+ * Prisma commits when the $transaction callback returns and rolls back when it
+ * throws, so the callback waits here until the session is committed or aborted.
  */
 class PrismaSession implements SeedSession {
-  private operations: Array<(tx: any) => Promise<void>> = [];
-  private committed = false;
-  private aborted = false;
+  private settled = false;
 
-  constructor(private prisma: PrismaClientLike) {}
+  private constructor(
+    /** The transaction client; every read and write in the session goes through it */
+    readonly client: any,
+    private finish: (error?: Error) => void,
+    private done: Promise<unknown>,
+  ) {}
 
-  addOperation(op: (tx: any) => Promise<void>): void {
-    this.operations.push(op);
+  static start(prisma: PrismaClientLike): Promise<PrismaSession> {
+    return new Promise((resolve, reject) => {
+      let finish!: (error?: Error) => void;
+      const finished = new Promise<void>((commit, rollback) => {
+        finish = (error) => (error ? rollback(error) : commit());
+      });
+      const done: Promise<unknown> = Promise.resolve().then(() =>
+        (prisma.$transaction as any)(
+          async (tx: any) => {
+            resolve(new PrismaSession(tx, finish, done));
+            await finished;
+          },
+          { timeout: TRANSACTION_TIMEOUT_MS },
+        ),
+      );
+      // Only matters if the transaction never started; later failures surface in commit()
+      done.catch(reject);
+    });
   }
 
   async commit(): Promise<void> {
-    if (this.aborted) throw new Error("Session was aborted");
-    if (this.committed) return;
-
-    await this.prisma.$transaction(async (tx) => {
-      for (const op of this.operations) {
-        await op(tx);
-      }
-    });
-    this.committed = true;
+    if (!this.settled) {
+      this.settled = true;
+      this.finish();
+    }
+    await this.done;
   }
 
   async abort(): Promise<void> {
-    this.aborted = true;
-    this.operations = [];
+    if (this.settled) return;
+    this.settled = true;
+    this.finish(new Error("Seeding was aborted"));
+    // Rejects with the error above once the rollback is complete
+    await this.done.catch(() => {});
   }
 
   async end(): Promise<void> {
-    this.operations = [];
-  }
-
-  /** Check if this session is pending (not yet committed/aborted) */
-  get isPending(): boolean {
-    return !this.committed && !this.aborted;
+    await this.abort();
   }
 }
 
@@ -78,8 +99,10 @@ class PrismaAdapterModel<ID = string | number> implements SeedAdapterModel<ID> {
     this.idField = idField;
   }
 
-  private get delegate(): any {
-    const delegate = this.prisma[this.modelName];
+  // The model's delegate on the client, or on the transaction when there is one
+  private delegate(session?: SeedSession | null): any {
+    const client = session instanceof PrismaSession ? session.client : this.prisma;
+    const delegate = client[this.modelName];
     if (!delegate) {
       throw new Error(
         `Prisma model '${this.modelName}' not found. Make sure the model name matches your Prisma schema (usually lowercase).`,
@@ -89,16 +112,16 @@ class PrismaAdapterModel<ID = string | number> implements SeedAdapterModel<ID> {
   }
 
   async estimatedCount(): Promise<number> {
-    return this.delegate.count();
+    return this.delegate().count();
   }
 
-  async randomId(): Promise<ID | null> {
-    const count = await this.estimatedCount();
+  async randomId(session?: SeedSession | null): Promise<ID | null> {
+    const delegate = this.delegate(session);
+    const count = await delegate.count();
     if (count === 0) return null;
 
-    const skip = Math.floor(Math.random() * count);
-    const record = await this.delegate.findFirst({
-      skip,
+    const record = await delegate.findFirst({
+      skip: faker.number.int({ min: 0, max: count - 1 }),
       select: { [this.idField]: true },
     });
     return record?.[this.idField] ?? null;
@@ -108,66 +131,52 @@ class PrismaAdapterModel<ID = string | number> implements SeedAdapterModel<ID> {
     docs: Record<string, any>[],
     session?: SeedSession | null,
   ): Promise<number> {
-    const doInsert = async (client: any) => {
-      try {
-        // Prisma's createMany doesn't return created records, just count
-        // Note: createMany has limitations (no nested creates, not all DBs support it)
-        const result = await client[this.modelName].createMany({
-          data: docs,
-          skipDuplicates: true,
-        });
-        return result.count;
-      } catch {
-        // Fallback to individual creates if createMany fails (e.g., SQLite)
-        let count = 0;
-        for (const doc of docs) {
-          try {
-            await client[this.modelName].create({ data: doc });
-            count++;
-          } catch {
-            // Skip failed inserts (e.g., unique constraint violations)
-          }
-        }
-        return count;
-      }
-    };
-
-    if (session && session instanceof PrismaSession && session.isPending) {
-      // Queue for transaction - actual count determined at commit time
-      session.addOperation(async (tx) => {
-        await doInsert(tx);
+    const delegate = this.delegate(session);
+    try {
+      // Prisma's createMany doesn't return created records, just count
+      // Note: createMany has limitations (no nested creates, not all DBs support it)
+      const result = await delegate.createMany({
+        data: docs,
+        skipDuplicates: true,
       });
-      return docs.length; // Return expected count
+      return result.count;
+    } catch (e: any) {
+      // The database rejected the batch. In a transaction it may refuse everything
+      // that follows, so report this error rather than the ones it would cause.
+      if (session && e?.code) {
+        throw new PartialInsertError(e?.message || String(e), 0, e);
+      }
     }
 
-    return doInsert(this.prisma);
+    // Fallback to individual creates if createMany fails (e.g., SQLite has no skipDuplicates)
+    let inserted = 0;
+    for (const doc of docs) {
+      try {
+        await delegate.create({ data: doc });
+      } catch (e: any) {
+        // The caller decides whether to retry the remaining rows
+        throw new PartialInsertError(e?.message || String(e), inserted, e);
+      }
+      inserted++;
+    }
+    return inserted;
   }
 
   async insertOne(
     doc: Record<string, any>,
     session?: SeedSession | null,
   ): Promise<ID> {
-    const doInsert = async (client: any): Promise<ID> => {
-      const created = await client[this.modelName].create({
-        data: doc,
-        select: { [this.idField]: true },
-      });
-      return created[this.idField];
-    };
-
-    if (session && session instanceof PrismaSession && session.isPending) {
-      // For transactions, we execute outside to get ID immediately
-      // This is a limitation of Prisma's transaction model
-      return doInsert(this.prisma);
-    }
-
-    return doInsert(this.prisma);
+    const created = await this.delegate(session).create({
+      data: doc,
+      select: { [this.idField]: true },
+    });
+    return created[this.idField];
   }
 
-  async drop(): Promise<void> {
+  async drop(session?: SeedSession | null): Promise<void> {
     // Prisma doesn't have a direct "drop" - use deleteMany
     // For a true drop, you'd need raw SQL: prisma.$executeRaw`TRUNCATE TABLE ...`
-    await this.delegate.deleteMany({});
+    await this.delegate(session).deleteMany({});
   }
 }
 
@@ -260,7 +269,7 @@ export class PrismaAdapter<ID = string | number> implements SeedAdapter<ID> {
   }
 
   async startSession(): Promise<SeedSession> {
-    return new PrismaSession(this.prisma);
+    return PrismaSession.start(this.prisma);
   }
 }
 

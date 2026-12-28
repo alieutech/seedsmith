@@ -118,7 +118,15 @@ function extractFields(schema: any): FieldDescriptor[] {
     // Map values ("meta.$*") and nested array items ("grid.$") are described by their parent path
     if (path.includes("$*") || /\.\$(\.|$)/.test(path)) return;
     if (versionKey && path === versionKey) return;
-    fields.push(describeType(path, schema.paths[path]));
+    const field = describeType(path, schema.paths[path]);
+    // Mongoose fills these in itself, just like a default
+    if (
+      path === schema.discriminatorMapping?.key ||
+      schema.paths[path].options?.auto
+    ) {
+      field.defaultValue = null;
+    }
+    fields.push(field);
   });
 
   return fields;
