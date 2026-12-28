@@ -9,7 +9,8 @@ import {
 } from "../overrides";
 import type { PrismaModelPlan, PrismaRelation } from "./datamodel";
 
-const MAX_UNIQUE_RETRIES = 5;
+// High, since a pair may have to be found among a few that are left
+const MAX_UNIQUE_RETRIES = 50;
 const MAX_STUB_DEPTH = 5;
 const KEY_CACHE_LIMIT = 1000;
 
@@ -55,8 +56,14 @@ export interface RowEngineOptions {
   simulate?: boolean;
   /** Treat this model's table as empty instead of reading it */
   startsEmpty?: (model: string) => boolean;
-  onStub?: (model: string) => void;
+  onStub?: (model: string, row: Record<string, any>) => void;
   onSimulated?: (model: string, row: Record<string, any>) => void;
+}
+
+/** The row a new row has to belong to, instead of a random one */
+export interface RowOwner {
+  relation: PrismaRelation;
+  row: Record<string, any>;
 }
 
 /** Builds and inserts rows for Prisma models, keeping foreign keys valid. */
@@ -130,7 +137,7 @@ export function createRowEngine(opts: RowEngineOptions) {
         `Could not create a '${rel.target}' row required by '${plan.name}'.`,
       );
     }
-    opts.onStub?.(target.name);
+    opts.onStub?.(target.name, created);
     return created;
   };
 
@@ -167,6 +174,7 @@ export function createRowEngine(opts: RowEngineOptions) {
     index: number,
     callOverrides?: Record<string, FieldOverride>,
     allowStubs = true,
+    owner?: RowOwner,
   ) => {
     const base = opts.overrides?.[plan.name];
     const modelOverrides = callOverrides ? { ...base, ...callOverrides } : base;
@@ -184,7 +192,10 @@ export function createRowEngine(opts: RowEngineOptions) {
     for (const rel of plan.relations) {
       // An overridden foreign key decides the relation
       if (rel.from.some(overridden)) continue;
-      const target = await pickTarget(plan, rel, depth, allowStubs);
+      const target =
+        rel === owner?.relation
+          ? owner.row
+          : await pickTarget(plan, rel, depth, allowStubs);
       if (!target) continue;
       rel.from.forEach((f, i) => {
         row[f] = target[rel.to[i]];
@@ -222,11 +233,19 @@ export function createRowEngine(opts: RowEngineOptions) {
     plan: PrismaModelPlan,
     depth: number,
     callOverrides?: Record<string, FieldOverride>,
+    owner?: RowOwner,
   ): Promise<Record<string, any> | null> {
     const delegate = delegateFor(plan);
     const index = nextIndex(plan);
     for (let attempt = 0; attempt < MAX_UNIQUE_RETRIES; attempt++) {
-      const data = await buildRow(plan, depth, index, callOverrides);
+      const data = await buildRow(
+        plan,
+        depth,
+        index,
+        callOverrides,
+        true,
+        owner,
+      );
       try {
         const created = opts.simulate
           ? await simulateCreate(plan, data)
@@ -241,5 +260,27 @@ export function createRowEngine(opts: RowEngineOptions) {
     return null;
   }
 
-  return { delegateFor, nextIndex, buildRow, insertRow };
+  /** Connects a row to rows on the other side of a many-to-many relation. */
+  const connect = async (
+    plan: PrismaModelPlan,
+    row: Record<string, any>,
+    list: string,
+    target: PrismaModelPlan,
+    targets: Record<string, any>[],
+  ) => {
+    const idOf = (p: PrismaModelPlan, r: Record<string, any>) => ({
+      [p.idField!]: r[p.idField!],
+    });
+    const ids = targets.map((t) => idOf(target, t));
+    if (opts.simulate) {
+      row[list] = ids;
+      return;
+    }
+    await delegateFor(plan).update({
+      where: idOf(plan, row),
+      data: { [list]: { connect: ids } },
+    });
+  };
+
+  return { delegateFor, nextIndex, buildRow, insertRow, keyRows, connect };
 }

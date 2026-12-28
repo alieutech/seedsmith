@@ -18,14 +18,14 @@ interface Block {
   lines: string[];
 }
 
-// Blanks out comments and the contents of strings, keeping every position, so
-// that brackets and slashes inside them are not taken for syntax
+// Blanks out comments, and the punctuation in strings, so that brackets and
+// slashes inside them are not taken for syntax
 function maskText(source: string): string {
   return source.replace(
     /"(?:\\.|[^"\\\n])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
     (match) =>
       match.startsWith('"')
-        ? `"${"_".repeat(match.length - 2)}"`
+        ? `"${match.slice(1, -1).replace(/\W/g, "_")}"`
         : match.replace(/[^\n]/g, " "),
   );
 }
@@ -119,6 +119,10 @@ function readField(
   const native = /@\w+\.(ObjectId|Uuid)\b/.exec(attributes);
   if (native) field.nativeType = [native[1], []];
   if (kind === "object" && models.has(type)) {
+    const name = /@relation\(\s*(?:name\s*:\s*)?"(\w*)"|@relation\(.*?[,\s]name\s*:\s*"(\w*)"/.exec(
+      attributes,
+    );
+    field.relationName = name?.[1] ?? name?.[2];
     field.relationFromFields = readList(
       /\bfields\s*:\s*\[([^\]]*)\]/.exec(attributes)?.[1],
     );

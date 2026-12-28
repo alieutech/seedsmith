@@ -235,6 +235,7 @@ async function runPrisma(
       useTransactions: options.useTransactions,
       seed: options.seed,
       overrides: options.overrides,
+      relations: options.relations,
       dryRun: options.dryRun,
       verbose: options.verbose,
       logger: options.logger,
@@ -332,7 +333,11 @@ async function main() {
 }
 
 main().catch((err) => {
-  if (err instanceof CliError) console.error(`seedsmith: ${err.message}`);
-  else console.error(err);
+  const message = String(err?.message ?? err);
+  // SeedSmith's own errors say what is wrong; the stack only helps with --verbose
+  const explained = err instanceof CliError || message.startsWith("SeedSmith: ");
+  if (explained && !process.argv.includes("--verbose")) {
+    console.error(`seedsmith: ${message.replace(/^(SeedSmith: )+/, "")}`);
+  } else console.error(err);
   process.exit(1);
 });

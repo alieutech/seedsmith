@@ -1,5 +1,6 @@
 export { seedDatabase } from "./seed";
 export type { SeedOptions, SeedSummary } from "./seed";
+export type { SeedRelations, RelationCount } from "./relations";
 export type {
   SeedOverrides,
   FieldOverride,

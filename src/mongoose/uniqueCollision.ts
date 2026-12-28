@@ -1,12 +1,17 @@
 import type mongoose from "mongoose";
 
-/** True when the field is part of any unique index, including compound ones. */
-export function isInUniqueIndex(model: mongoose.Model<any>, path: string) {
+/** True when the field is part of a unique index: any one, or one of its own with `alone`. */
+export function isInUniqueIndex(
+  model: mongoose.Model<any>,
+  path: string,
+  alone = false,
+): boolean {
   return model.schema
     .indexes()
     .some(
       ([keys, options]) =>
-        (options as any)?.unique &&
+        Boolean((options as any)?.unique) &&
+        (!alone || Object.keys(keys).length === 1) &&
         Object.keys(keys).some((key) => key === path || key.startsWith(`${path}.`)),
     );
 }

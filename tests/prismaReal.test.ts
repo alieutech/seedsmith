@@ -47,6 +47,12 @@ model Post {
   authorId Int
   author   User   @relation(fields: [authorId], references: [id])
   likes    Like[]
+  tags     Tag[]
+}
+model Tag {
+  id    Int    @id @default(autoincrement())
+  name  String @unique
+  posts Post[]
 }
 model Like {
   userId Int
@@ -66,15 +72,26 @@ CREATE TABLE Post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, vi
   meta JSONB NOT NULL, authorId INTEGER NOT NULL REFERENCES User (id));
 CREATE TABLE "Like" (userId INTEGER NOT NULL REFERENCES User (id), postId INTEGER NOT NULL REFERENCES Post (id),
   PRIMARY KEY (userId, postId));
+CREATE TABLE Tag (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+CREATE TABLE "_PostToTag" (A INTEGER NOT NULL REFERENCES Post (id) ON DELETE CASCADE,
+  B INTEGER NOT NULL REFERENCES Tag (id) ON DELETE CASCADE, UNIQUE (A, B));
 `;
 
 // Prints the row counts and the number of broken foreign keys as JSON
 const report = `
 const db = require("better-sqlite3")("dev.db");
+const spread = (sql) => {
+  const all = db.prepare(sql).all().map((r) => r.n);
+  return [all.length, Math.min(...all), Math.max(...all)];
+};
 const count = (t) => db.prepare('select count(*) as n from "' + t + '"').get().n;
 console.log(JSON.stringify({
   counts: ["User", "Profile", "Post", "Like"].map(count),
   broken: db.pragma("foreign_key_check").length,
+  // How many parents, and the fewest and most children any of them has
+  postsPerUser: spread('select (select count(*) from Post p where p.authorId = u.id) as n from User u'),
+  likesPerPost: spread('select (select count(*) from "Like" l where l.postId = p.id) as n from Post p'),
+  tagsPerPost: spread('select (select count(*) from "_PostToTag" t where t.A = p.id) as n from Post p'),
 }));
 `;
 
@@ -154,10 +171,10 @@ describe("a real Prisma client", () => {
     const first = await cli("--count", "5");
     expect(first.stderr).toBe("");
     expect(first.code).toBe(0);
-    expect(await contents()).toEqual({ counts: [5, 5, 5, 5], broken: 0 });
+    expect(await contents()).toMatchObject({ counts: [5, 5, 5, 5], broken: 0 });
 
     expect((await cli("--drop", "--count=2")).code).toBe(0);
-    expect(await contents()).toEqual({ counts: [2, 2, 2, 2], broken: 0 });
+    expect(await contents()).toMatchObject({ counts: [2, 2, 2, 2], broken: 0 });
   });
 
   it("shows what would really be inserted in a dry run", async () => {
@@ -167,11 +184,39 @@ describe("a real Prisma client", () => {
     expect((await contents()).counts).toEqual([0, 0, 0, 0]);
   });
 
+  it.each([[], ["--transactions"]])("follows the relations in the config file %s", async (...flags) => {
+    fs.writeFileSync(
+      path.join(dir, "seed.config.js"),
+      `module.exports = {
+        prismaClient: () => require("./db").prisma,
+        docsPerModel: { User: 6, Tag: 8 },
+        relations: {
+          User: { posts: { min: 2, max: 4 }, profile: 1 },
+          Post: { Like: { min: 5, max: 6 }, tags: { min: 3, max: 5 } },
+        },
+      };`,
+    );
+    const result = await cli(...flags);
+    expect(result.stderr).toBe("");
+    const found = await contents();
+    expect(found.broken).toBe(0);
+    expect(found.counts.slice(0, 2)).toEqual([6, 6]);
+    const [users, fewest, most] = found.postsPerUser;
+    expect(users).toBe(6);
+    expect(fewest).toBeGreaterThanOrEqual(2);
+    expect(most).toBeLessThanOrEqual(4);
+    // Up to every user likes a post, so the last ones are hard to find
+    expect(found.likesPerPost[1]).toBeGreaterThanOrEqual(5);
+    expect(found.likesPerPost[2]).toBeLessThanOrEqual(6);
+    expect(found.tagsPerPost[1]).toBeGreaterThanOrEqual(3);
+    expect(found.tagsPerPost[2]).toBeLessThanOrEqual(5);
+  });
+
   it("works with seedPrisma, transactions and factories", async () => {
     const result = await run(bin("tsx/dist/cli.mjs"), "library.js");
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({
-      seeded: { User: 4, Profile: 4, Post: 4, Like: 4 },
+      seeded: { User: 4, Profile: 4, Post: 4, Tag: 4, Like: 4 },
       error: expect.stringMatching(/boom/),
       usersAfterRollback: 4,
       factory: ["ADMIN", true],

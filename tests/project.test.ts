@@ -304,6 +304,17 @@ describe("CLI, end to end", () => {
     expect(result.stdout).toMatch(/Nothing was written/);
   });
 
+  it("shows a mistake in the config file without a stack trace", async () => {
+    const dir = typeScriptProject({
+      "seed.config.js": "module.exports = { relations: { User: { Pots: 3 } } };\n",
+    });
+    const result = await cli(dir, "--dry-run");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^seedsmith: `relations.User.Pots` does not name a related model/);
+    expect(result.stderr).not.toMatch(/\n\s+at /);
+    expect((await cli(dir, "--dry-run", "--verbose")).stderr).toMatch(/\n\s+at /);
+  });
+
   it("explains what is missing when there is no connection string", async () => {
     const result = await cli(typeScriptProject());
     expect(result.code).toBe(1);

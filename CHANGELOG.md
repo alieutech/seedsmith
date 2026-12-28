@@ -4,6 +4,8 @@
 
 ### Added
 
+- `relations` option for `seedDatabase`, `seedPrisma` and `seed.config.js`: `{ User: { Post: { min: 3, max: 5 } } }` gives each user 3 to 5 posts. Also sets the number of links in many-to-many relations and arrays of refs.
+- Prisma: implicit many-to-many relations are linked, with 1 to 3 links per row unless `relations` says otherwise.
 - Realistic values for many more field names, such as `street`, `state`, `slug`, `zipCode`, `company`, `jobTitle`, `imageUrl`, `latitude`, `quantity` and `dateOfBirth`. Names are matched by their ending, so `shippingZipCode` and `zip_code` work too.
 - Names, emails and usernames in one document belong to the same person.
 - `name` and `title` depend on the model: a product name in `Product`, a company in `Brand`.
@@ -14,6 +16,7 @@
 
 - Generated data differs from earlier versions, also for the same `seed`. Text is made of English words instead of Latin.
 - Emails use `example.com`, `example.org` and `example.net` instead of real mail providers.
+- CLI: errors raised by SeedSmith are shown without a stack trace, unless `--verbose` is given.
 - CLI: unknown options, missing values and stray arguments are errors. They were ignored, so a typo such as `--dryrun` wrote to the database. `--flag=value` is accepted.
 - `dropBeforeSeed` empties MongoDB collections instead of dropping them. Dropping also removed their unique indexes. With `useTransactions`, the deletion is part of the transaction.
 - An optional ref that is not an ObjectId is left empty when it cannot be resolved, as ObjectId refs are.
@@ -25,6 +28,7 @@
 
 ### Fixed
 
+- Mongoose models with a required ref and a ref to themselves, such as a comment that can reply to a comment, could not be seeded. The first document of a self-referencing model no longer creates an extra one.
 - Prisma 7, and Prisma 6 without the Rust engine: seeding and factories failed because these clients leave required flags, defaults and foreign keys out of `Prisma.dmmf.datamodel`. The schema is now read from the client's own copy.
 - Transactions failed on a new MongoDB database while indexes were being created, with a misleading "Cannot call abortTransaction" error.
 - Collisions on compound unique indexes were retried without changing the fields involved.

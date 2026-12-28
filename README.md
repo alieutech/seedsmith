@@ -18,6 +18,7 @@ A Node.js + TypeScript CLI and library that auto-generates seed data for MongoDB
 - 🔄 Transaction support
 - 🎯 Realistic values from field names: emails, addresses, companies, prices, birth dates and [many more](#realistic-values)
 - ✏️ Per-field overrides: fixed values or your own generator functions
+- 🌳 Relationship control: "each user has 3 to 5 posts"
 - 👀 Dry run: preview the generated documents without writing anything
 - ⚡ Zero-config CLI: detects Prisma or Mongoose, reads `.env`, loads TypeScript models
 - 🧪 Factories for tests: create one valid document on demand
@@ -176,7 +177,7 @@ How it handles your schema:
 - Foreign keys point at real rows. Related models are seeded first; if a required relation has no row to point at, one is created (and counted in the summary).
 - One-to-one relations get a different target row each time.
 - Optional relations are left empty when there is nothing to point at, including self relations on the first rows.
-- Implicit many-to-many relations (lists on both sides, no foreign key) are not linked.
+- Implicit many-to-many relations (lists on both sides, no foreign key) get 1 to 3 links per row; use [`relations`](#relationships) to change that. A model linked to itself is left alone unless you ask for it.
 - If a model's unique constraints cannot be satisfied after a few attempts, seeding of that model stops with a warning.
 
 Verified against Prisma 7 with SQLite. If a client does not carry its schema, pass `datamodel: parsePrismaSchema(text)` with the text of your schema file. On PostgreSQL, a unique-constraint collision inside a transaction aborts the transaction, so prefer `useTransactions: false` there.
@@ -268,6 +269,37 @@ summary.inserted; // { User: 0, Post: 0 }
 
 - Mongoose documents are validated the way a save would validate them, so a schema the generator cannot satisfy fails in the dry run too. Unique-index collisions are not detected.
 - With Prisma, existing rows are still read so relations can point at them. Keys the database would generate (autoincrement ids, uuids) are shown as placeholders.
+
+## Relationships
+
+By default every model gets the same number of documents, linked at random. Use `relations` to say how many each parent has. It works in `seedDatabase`, `seedPrisma` and `seed.config.js`:
+
+```js
+// seed.config.js
+module.exports = {
+  docsPerModel: { User: 10, Tag: 15 },
+  relations: {
+    User: { Post: { min: 3, max: 5 } }, // each user has 3 to 5 posts
+    Post: {
+      Comment: { min: 0, max: 8 }, // each post has up to 8 comments
+      tags: 3, // each post links to 3 different tags
+    },
+  },
+};
+```
+
+The outer key is the parent model. The inner key is one of:
+
+- **The related model**, such as `Post`.
+- **The related model and its field**, such as `"Post.author"`, when it refers to the parent more than once (`author` and `editor`).
+- **A field on the parent** that holds the relation: a Prisma relation field, a Mongoose virtual, or an array of refs.
+
+Good to know:
+
+- The number of children follows from their parents, so `docsPerModel` and `--count` do not apply to them. Parents are the documents created in this run.
+- Only one parent can decide how many children there are. In the example, a comment's author is a random user.
+- For arrays of refs and many-to-many relations the count is the number of links, each to a different document.
+- When a Mongoose parent also lists its children (`User.posts` next to `Post.author`), that array is filled in to match.
 
 ## Realistic values
 
