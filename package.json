@@ -70,7 +70,7 @@
     "@prisma/adapter-better-sqlite3": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@types/jest": "^30.0.0",
-    "@types/node": "^20.11.30",
+    "@types/node": "^26.6.5",
     "eslint": "^9.39.5",
     "globals": "^17.13.0",
     "jest": "^30.5.2",
