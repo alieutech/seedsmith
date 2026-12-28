@@ -33,6 +33,7 @@ export {
 
 // Prisma seeding (reads the schema from Prisma, no Mongoose needed)
 export { seedPrisma, type PrismaSeedOptions } from "./prisma/seedPrisma";
+export { parsePrismaSchema } from "./prisma/schemaText";
 export type {
   PrismaDatamodel,
   PrismaModel,

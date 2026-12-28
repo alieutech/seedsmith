@@ -12,11 +12,12 @@ import {
   type PrismaModelPlan,
 } from "./datamodel";
 import { createRowEngine } from "./engine";
+import { resolveDatamodel } from "./schemaText";
 
 export interface PrismaSeedOptions {
   /**
-   * The Prisma schema description: pass `Prisma.dmmf.datamodel` from your generated client.
-   * If omitted, SeedSmith tries to read it from the client instance.
+   * The Prisma schema description, such as `Prisma.dmmf.datamodel`. If omitted, or if
+   * Prisma left details out of it, SeedSmith reads the schema from the client instance.
    */
   datamodel?: PrismaDatamodel;
   docsPerModel?: number | Record<string, number>;
@@ -66,13 +67,7 @@ export async function seedPrisma(
   const dryRun = Boolean(options.dryRun);
 
   const start = Date.now();
-  const datamodel: PrismaDatamodel | undefined =
-    options.datamodel ?? (prisma as any)._runtimeDataModel;
-  if (!datamodel || !datamodel.models) {
-    throw new Error(
-      "SeedSmith: Could not read the Prisma schema. Pass `datamodel: Prisma.dmmf.datamodel` in the options.",
-    );
-  }
+  const datamodel = resolveDatamodel(prisma, options.datamodel);
 
   const warned = new Set<string>();
   const warnOnce = (message: string) => {

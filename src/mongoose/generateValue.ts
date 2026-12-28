@@ -182,12 +182,44 @@ function generateDate(field: FieldDescriptor): Date {
   return faker.date.between({ from, to });
 }
 
+/** Ids Mongoose does not create itself have to be unique on their own */
+async function generateId(
+  field: FieldDescriptor,
+  resolveRef: RefResolver,
+  opts: GenerateOptions
+): Promise<any> {
+  const constrained =
+    field.enumValues ||
+    field.ref ||
+    field.match ||
+    [field.min, field.max, field.minLength, field.maxLength].some(
+      (limit) => limit !== undefined
+    );
+  if (!constrained && field.defaultValue === undefined) {
+    const { instance } = field;
+    if (instance === "String") return faker.string.uuid();
+    if (["Number", "Double", "Int32", "BigInt"].includes(instance)) {
+      const id = faker.number.int({ min: 1, max: 2147483647 });
+      return instance === "BigInt" ? BigInt(id) : id;
+    }
+  }
+  return generateValue(field, resolveRef, opts);
+}
+
 async function generateOne(
   field: FieldDescriptor,
   resolveRef: RefResolver,
   opts: GenerateOptions
 ): Promise<any> {
   const { instance, enumValues, ref } = field;
+
+  // Refs are usually ObjectIds, but follow the type of the target's _id
+  if (ref && !["ObjectId", "ObjectID"].includes(instance)) {
+    const id: unknown = await resolveRef(ref);
+    const fits = instance !== "Number" || typeof id === "number";
+    if (id !== null && fits) return id;
+    if (!field.required) return undefined;
+  }
 
   if (enumValues && enumValues.length) {
     return faker.helpers.arrayElement(enumValues);
@@ -283,6 +315,17 @@ export async function generateValue(
   return arr;
 }
 
+/** Generates a top-level field of a document, which may be its _id. */
+export function generateField(
+  field: FieldDescriptor,
+  resolveRef: RefResolver,
+  opts: GenerateOptions = {}
+): Promise<any> {
+  return field.path === "_id"
+    ? generateId(field, resolveRef, opts)
+    : generateValue(field, resolveRef, opts);
+}
+
 export async function buildDocument(
   fields: FieldDescriptor[],
   resolveRef: RefResolver,
@@ -291,12 +334,10 @@ export async function buildDocument(
 ): Promise<Record<string, any>> {
   const doc: Record<string, any> = {};
   for (const field of fields) {
-    // Skip _id so Mongo/Mongoose can generate a proper ObjectId
-    if (field.path === "_id") continue;
     if (skip?.(field.path)) continue;
     let val: any;
     try {
-      val = await generateValue(field, resolveRef, opts);
+      val = await generateField(field, resolveRef, opts);
     } catch (e: any) {
       throw new Error(
         `Failed to generate value for '${field.path}'. ${e?.message || e}`

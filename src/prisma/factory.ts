@@ -9,11 +9,12 @@ import {
 } from "../overrides";
 import { planModels, type PrismaDatamodel } from "./datamodel";
 import { createRowEngine } from "./engine";
+import { resolveDatamodel } from "./schemaText";
 
 export interface PrismaFactoryOptions {
   /**
-   * The Prisma schema description: pass `Prisma.dmmf.datamodel` from your generated client.
-   * If omitted, SeedSmith tries to read it from the client instance.
+   * The Prisma schema description, such as `Prisma.dmmf.datamodel`. If omitted, or if
+   * Prisma left details out of it, SeedSmith reads the schema from the client instance.
    */
   datamodel?: PrismaDatamodel;
   /** Defaults applied to every row of a model; per-call overrides win over these */
@@ -64,13 +65,7 @@ export function createPrismaFactory(
   const logger = options.logger ?? createLogger(options.verbose);
   if (options.seed !== undefined) faker.seed(options.seed);
 
-  const datamodel: PrismaDatamodel | undefined =
-    options.datamodel ?? (prisma as any)._runtimeDataModel;
-  if (!datamodel || !datamodel.models) {
-    throw new Error(
-      "SeedSmith: Could not read the Prisma schema. Pass `datamodel: Prisma.dmmf.datamodel` in the options.",
-    );
-  }
+  const datamodel = resolveDatamodel(prisma, options.datamodel);
 
   const warned = new Set<string>();
   const warnOnce = (message: string) => {

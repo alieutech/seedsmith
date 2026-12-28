@@ -90,6 +90,8 @@ seedsmith --orm prisma
 
 `seedsmith init` accepts `--orm` and `--force` (overwrite an existing config file).
 
+Values can also be written as `--count=25`. An option SeedSmith does not know is an error, and nothing is seeded.
+
 ### Optional config file
 
 `seed.config.js` in your project root sets defaults; flags override them. `seedsmith init` creates one for you. It can also be `seed.config.cjs`, `.mjs` or `.ts`.
@@ -156,7 +158,7 @@ import { seedPrisma } from "@alieutech/seedsmith";
 const prisma = new PrismaClient();
 
 const summary = await seedPrisma(prisma, {
-  datamodel: Prisma.dmmf.datamodel, // optional: read from the client if omitted
+  datamodel: Prisma.dmmf.datamodel, // optional: read from the client if omitted or incomplete
   docsPerModel: 10, // or { User: 50, Post: 100 }
   includeModels: ["User", "Post"], // Prisma model names
   dropBeforeSeed: true, // deleteMany on the seeded models, dependents first
@@ -177,7 +179,7 @@ How it handles your schema:
 - Implicit many-to-many relations (lists on both sides, no foreign key) are not linked.
 - If a model's unique constraints cannot be satisfied after a few attempts, seeding of that model stops with a warning.
 
-Verified against Prisma 6 with SQLite. On PostgreSQL, a unique-constraint collision inside a transaction aborts the transaction, so prefer `useTransactions: false` there.
+Verified against Prisma 7 with SQLite. If a client does not carry its schema, pass `datamodel: parsePrismaSchema(text)` with the text of your schema file. On PostgreSQL, a unique-constraint collision inside a transaction aborts the transaction, so prefer `useTransactions: false` there.
 
 ### Prisma adapter for `seedDatabase` (legacy)
 
@@ -200,7 +202,7 @@ await seedDatabase(mongoose, {
   docsPerModel: 20, // or { User: 50, Post: 100 }
   includeModels: ["User", "Post"], // filter models
   excludeModels: ["Log"], // exclude models
-  dropBeforeSeed: true, // drop collections first
+  dropBeforeSeed: true, // empty the collections first, keeping their indexes
   useTransactions: true, // wrap in transaction
   seed: 12345, // deterministic faker seed
   verbose: true, // detailed logging
@@ -303,7 +305,10 @@ module.exports = {
 - Types: String, Number, Boolean, Date, ObjectId, Decimal128, Buffer, UUID, BigInt, Mixed, Map, arrays of any of these, nested subdocuments and arrays of subdocuments. Fields of any other type are left unset with a warning.
 - Validators: `enum`, `min`, `max`, `minlength`, `maxlength`. `match` is best-effort: simple patterns such as `/^\d{5}$/` are satisfied; for complex ones the generated value may fail validation.
 - Fields with a schema `default` are left for Mongoose to fill.
-- Refs: referenced models are seeded first. A ref to a model outside the run links to its existing documents; if it has none, optional refs are left empty and required refs get a placeholder id (with a warning).
+- `_id`: String, Number, BigInt and UUID ids are generated; ObjectIds are left to Mongoose.
+- Unique indexes, including compound ones: colliding fields are regenerated a few times before seeding fails.
+- Discriminators: each model is seeded as its own type.
+- Refs of any type follow the `_id` of their target. Referenced models are seeded first. A ref to a model outside the run links to its existing documents; if it has none, optional refs are left empty and required refs get a placeholder id (with a warning).
 
 ## Notes
 

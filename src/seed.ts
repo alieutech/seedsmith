@@ -9,7 +9,7 @@ import {
 } from "./mongoose/extractSchema";
 import {
   buildDocument,
-  generateValue,
+  generateField,
   setDeep,
 } from "./mongoose/generateValue";
 import {
@@ -27,7 +27,7 @@ import {
   fetchRandomId,
   MongooseAdapter,
 } from "./adapters/mongooseAdapter";
-import { findUniqueCollision } from "./mongoose/uniqueCollision";
+import { findUniqueCollision, isInUniqueIndex } from "./mongoose/uniqueCollision";
 import { loadModelsFromDir } from "./project/loadModules";
 import {
   applyOverrides,
@@ -38,7 +38,7 @@ import {
 } from "./overrides";
 
 // Tries per document before a unique collision counts as a failure
-const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 10;
 
 export interface SeedOptions {
   modelsPath?: string; // Directory of model files (.js or .ts, subfolders included) that register with mongoose
@@ -176,6 +176,18 @@ export async function seedDatabase(
   // Other adapters keep the rows elsewhere, so refs are looked up and created through them
   const usesMongoose = adapter instanceof MongooseAdapter;
 
+  // Wait for Mongoose to finish creating collections and indexes: unique indexes
+  // must be in place, and creating them conflicts with an open transaction
+  if (usesMongoose && !dryRun) {
+    for (const [name, model] of Object.entries(models)) {
+      try {
+        await model.init();
+      } catch (e: any) {
+        logger.warn(`Could not create the indexes of '${name}'. ${e?.message || e}`);
+      }
+    }
+  }
+
   // Start session if transactions enabled
   let session: SeedSession | null = null;
   if (useTransactions && adapter.startSession && !dryRun) {
@@ -217,7 +229,10 @@ export async function seedDatabase(
       descriptors[name].fields,
       refResolver,
       { ...genOptions, ...opts },
-      (path) => isOverridden(path, modelOverrides),
+      (path) =>
+        isOverridden(path, modelOverrides) ||
+        // The id column of another ORM is its own business
+        (path === "_id" && !usesMongoose),
     );
     const index = docCounts[name] ?? 0;
     docCounts[name] = index + 1;
@@ -362,9 +377,14 @@ export async function seedDatabase(
       // On retry, regenerate the fields that can collide
       const modelOverrides = overrides?.[name];
       const regenerable = descriptor.fields.filter(
-        (f) => f.path !== "_id" && !isOverridden(f.path, modelOverrides),
+        (f) =>
+          !isOverridden(f.path, modelOverrides) &&
+          (f.path !== "_id" || (usesMongoose && f.defaultValue === undefined)),
       );
-      const uniqueFields = regenerable.filter((f) => f.unique);
+      const uniqueFields = regenerable.filter(
+        (f) =>
+          f.path === "_id" || f.unique || isInUniqueIndex(models[name], f.path),
+      );
       const fallbackField = regenerable.find(
         (f) => f.instance === "String" || f.instance === "Number",
       );
@@ -378,7 +398,7 @@ export async function seedDatabase(
         fields: FieldDescriptor[],
       ) => {
         for (const field of fields) {
-          const val = await generateValue(field, refResolver, genOptions);
+          const val = await generateField(field, refResolver, genOptions);
           if (val !== undefined) setDeep(d, field.path, val);
         }
         // override functions get another chance to produce a unique value
@@ -452,7 +472,8 @@ export async function seedDatabase(
 
     if (session) await session.commit();
   } catch (err) {
-    if (session) await session.abort();
+    // A failed commit may already have ended the transaction; report the first error
+    if (session) await session.abort().catch(() => {});
     const message =
       err && (err as any).message ? (err as any).message : String(err);
     throw new Error(`SeedSmith: Seeding failed. ${message}`);

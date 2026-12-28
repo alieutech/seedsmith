@@ -38,7 +38,9 @@ export async function fetchRandomId(
   // Inside a transaction, read through the session so uncommitted documents are visible
   const count = rawSession
     ? await model.countDocuments({}).session(rawSession)
-    : await model.estimatedDocumentCount();
+    : model.baseModelName
+      ? await model.countDocuments({}) // shares its collection with other models
+      : await model.estimatedDocumentCount();
   if (count === 0) return null;
   const skip = faker.number.int({ min: 0, max: Math.max(0, count - 1) });
   const query = model.findOne({}, { _id: 1 }).skip(skip).lean();
@@ -103,13 +105,16 @@ class MongooseAdapterModel implements SeedAdapterModel<mongoose.Types.ObjectId> 
     return result._id as mongoose.Types.ObjectId;
   }
 
-  async drop(): Promise<void> {
-    try {
-      await this.model.collection.drop();
-    } catch (e: any) {
-      // Ignore if collection doesn't exist
-      if (e?.codeName !== "NamespaceNotFound") throw e;
-    }
+  // Empties the collection rather than dropping it, which would lose its indexes
+  async drop(session?: SeedSession | null): Promise<void> {
+    const mapping = (this.model.schema as any).discriminatorMapping;
+    // A discriminator shares its collection with other models
+    const filter =
+      mapping && !mapping.isRoot ? { [mapping.key]: mapping.value } : {};
+    // Straight to the collection, so that middleware cannot change the outcome
+    await this.model.collection.deleteMany(filter, {
+      session: session instanceof MongooseSession ? session.raw : undefined,
+    });
   }
 }
 

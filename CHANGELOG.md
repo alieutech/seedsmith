@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- `parsePrismaSchema(text)` reads a datamodel from the text of a Prisma schema.
+- String, Number, BigInt and other custom `_id` types are generated.
+
 ### Changed
 
+- CLI: unknown options, missing values and stray arguments are errors. They were ignored, so a typo such as `--dryrun` wrote to the database. `--flag=value` is accepted.
+- `dropBeforeSeed` empties MongoDB collections instead of dropping them. Dropping also removed their unique indexes. With `useTransactions`, the deletion is part of the transaction.
+- An optional ref that is not an ObjectId is left empty when it cannot be resolved, as ObjectId refs are.
 - CLI: `--uri` (or `uri` in the config file) together with `prismaClient` is now an error. The connection string was shown but never applied, so rows could be written to a different database than the one displayed, without confirmation.
 - CLI: the confirmation for non-local databases says when `--drop` will delete existing data.
 - Prisma adapter: `useTransactions` runs in one interactive transaction. Writes were previously queued until the end, and single inserts and deletes ran outside the transaction.
@@ -12,6 +20,11 @@
 
 ### Fixed
 
+- Prisma 7, and Prisma 6 without the Rust engine: seeding and factories failed because these clients leave required flags, defaults and foreign keys out of `Prisma.dmmf.datamodel`. The schema is now read from the client's own copy.
+- Transactions failed on a new MongoDB database while indexes were being created, with a misleading "Cannot call abortTransaction" error.
+- Collisions on compound unique indexes were retried without changing the fields involved.
+- Discriminator models failed with "Discriminator not found".
+- Refs stored as a String, Number or UUID got random values instead of the id of a document.
 - `seedDatabase` with a non-Mongoose adapter looked up and created referenced rows in MongoDB; it now uses the adapter.
 - MongoDB transactions: unique values are checked before each insert, because a duplicate key aborts the transaction and could not be retried.
 - A warning is logged when an adapter skips duplicate rows.

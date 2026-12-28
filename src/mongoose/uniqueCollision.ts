@@ -1,5 +1,16 @@
 import type mongoose from "mongoose";
 
+/** True when the field is part of any unique index, including compound ones. */
+export function isInUniqueIndex(model: mongoose.Model<any>, path: string) {
+  return model.schema
+    .indexes()
+    .some(
+      ([keys, options]) =>
+        (options as any)?.unique &&
+        Object.keys(keys).some((key) => key === path || key.startsWith(`${path}.`)),
+    );
+}
+
 /**
  * Checks a document against the model's unique indexes without writing it.
  * Returns the paths of the first index it would collide on, or null.
@@ -14,6 +25,10 @@ export async function findUniqueCollision(
 ): Promise<string[] | null> {
   // Hydrated so that defaults, casting and setters are applied as in a save
   const instance = new model(doc);
+  if (doc._id !== undefined) {
+    const taken = await model.exists({ _id: instance._id }).session(session);
+    if (taken) return ["_id"];
+  }
   for (const [keys, options] of model.schema.indexes()) {
     if (!(options as any)?.unique) continue;
     const paths = Object.keys(keys);

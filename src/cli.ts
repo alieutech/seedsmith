@@ -4,9 +4,11 @@ import readline from "readline";
 import util from "util";
 import { seedDatabase, type SeedOptions, type SeedSummary } from "./seed";
 import { seedPrisma } from "./prisma/seedPrisma";
+import { resolveDatamodel } from "./prisma/schemaText";
 import {
   getArg,
   hasFlag,
+  normalizeArgv,
   resolveCliOptions,
   USAGE,
   type CliOptions,
@@ -18,6 +20,7 @@ import {
   findConfigFile,
   MODEL_DIRS,
   readPrismaDatabaseUrl,
+  readPrismaSchema,
   type Orm,
   type ProjectInfo,
 } from "./project/detect";
@@ -218,7 +221,13 @@ async function runPrisma(
 
   try {
     return await seedPrisma(client, {
-      datamodel,
+      datamodel: resolveDatamodel(
+        client,
+        datamodel,
+        project.prismaSchema
+          ? readPrismaSchema(cwd, project.prismaSchema)
+          : undefined,
+      ),
       docsPerModel: options.docsPerModel,
       includeModels: options.includeModels,
       excludeModels: options.excludeModels,
@@ -256,10 +265,16 @@ function printSummary(summary: SeedSummary) {
 }
 
 async function main() {
-  const argv = process.argv.slice(2);
+  let argv = process.argv.slice(2);
   if (hasFlag(argv, "--help", "-h")) {
     console.log(USAGE);
     return;
+  }
+
+  try {
+    argv = normalizeArgv(argv);
+  } catch (e: any) {
+    throw new CliError(`${e?.message || e}\nRun 'seedsmith --help' for the list of options.`);
   }
 
   const cwd = process.cwd();

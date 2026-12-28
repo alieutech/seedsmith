@@ -97,6 +97,27 @@ export function findConfigFile(cwd: string): string | undefined {
   return CONFIG_FILES.find((name) => fs.existsSync(path.join(cwd, name)));
 }
 
+/** The text of a Prisma schema file, or of every file in a schema folder. */
+export function readPrismaSchema(
+  cwd: string,
+  schemaPath: string,
+): string | undefined {
+  const readFolder = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return readFolder(full);
+      return entry.name.endsWith(".prisma") ? [fs.readFileSync(full, "utf8")] : [];
+    });
+  const abs = path.resolve(cwd, schemaPath);
+  try {
+    return fs.statSync(abs).isDirectory()
+      ? readFolder(abs).join("\n")
+      : fs.readFileSync(abs, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Finds the database URL a Prisma schema points at: the value of the
  * environment variable it names, or a URL written in the schema itself.
@@ -106,19 +127,8 @@ export function readPrismaDatabaseUrl(
   schemaPath: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { url: string; variable?: string } | undefined {
-  const abs = path.resolve(cwd, schemaPath);
-  let source = "";
-  try {
-    source = fs.statSync(abs).isDirectory()
-      ? fs
-          .readdirSync(abs)
-          .filter((f) => f.endsWith(".prisma"))
-          .map((f) => fs.readFileSync(path.join(abs, f), "utf8"))
-          .join("\n")
-      : fs.readFileSync(abs, "utf8");
-  } catch {
-    return undefined;
-  }
+  const source = readPrismaSchema(cwd, schemaPath);
+  if (source === undefined) return undefined;
   const block = /datasource\s+\w+\s*\{([^}]*)\}/.exec(source)?.[1] ?? "";
   const viaEnv = /^\s*url\s*=\s*env\(\s*"([^"]+)"\s*\)/m.exec(block);
   if (viaEnv) {
