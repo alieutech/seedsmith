@@ -32,11 +32,14 @@ Options:
       --drop             Empty the seeded collections or tables first
       --transactions     Wrap seeding in a transaction
       --dry-run          Show sample documents without writing anything
+      --out <file>       Save the generated documents as JSON instead of writing
+                         them to the database
       --seed <n>         Seed for deterministic fake data
+      --locale <name>    Names and places of a language or country: fr, en_GM, ...
       --env-file <path>  Read this file instead of .env.local and .env
   -y, --yes              Do not ask before seeding a non-local database
       --verbose          Detailed logging
-      --force            With init: overwrite an existing config file
+      --force            With init or --out: overwrite an existing file
   -h, --help             Show this help
 
 Flags override values from seed.config.js in the current directory.`;
@@ -45,6 +48,8 @@ export interface CliOptions {
   uri?: string;
   /** Set by --orm or the config file; detected from the project when absent */
   orm?: Orm;
+  /** File to save the documents to; nothing is written to the database */
+  out?: string;
   /** Skip the confirmation for non-local databases */
   yes: boolean;
   help: boolean;
@@ -84,7 +89,9 @@ const VALUE_FLAGS = [
   "-i",
   "--exclude",
   "-e",
+  "--out",
   "--seed",
+  "--locale",
   "--env-file",
 ];
 const SWITCHES = [
@@ -183,6 +190,7 @@ export function resolveCliOptions(
   if (count !== undefined && count < 0) {
     throw new Error(`--count must not be negative, got '${count}'.`);
   }
+  const out = getArg(argv, "--out");
   const seed = parseInteger("--seed", getArg(argv, "--seed"));
 
   const seedConfig = Object.fromEntries(
@@ -192,6 +200,7 @@ export function resolveCliOptions(
   return {
     uri: getArg(argv, "--uri", "-u") ?? fileConfig.uri,
     orm: parseOrm(getArg(argv, "--orm") ?? fileConfig.orm),
+    out,
     yes: hasFlag(argv, "--yes", "-y"),
     help: hasFlag(argv, "--help", "-h"),
     seedOptions: {
@@ -205,8 +214,10 @@ export function resolveCliOptions(
       dropBeforeSeed: hasFlag(argv, "--drop") || fileConfig.dropBeforeSeed,
       useTransactions:
         hasFlag(argv, "--transactions") || fileConfig.useTransactions,
-      dryRun: hasFlag(argv, "--dry-run") || fileConfig.dryRun,
+      dryRun:
+        out !== undefined || hasFlag(argv, "--dry-run") || fileConfig.dryRun,
       seed: seed ?? fileConfig.seed,
+      locale: getArg(argv, "--locale") ?? fileConfig.locale,
       verbose: hasFlag(argv, "--verbose") || fileConfig.verbose,
     },
   };

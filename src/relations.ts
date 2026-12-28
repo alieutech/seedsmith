@@ -1,4 +1,4 @@
-import { faker } from "@faker-js/faker";
+import { faker } from "./random";
 
 /** An exact number, or a range to pick from for each parent */
 export type RelationCount = number | { min?: number; max?: number };

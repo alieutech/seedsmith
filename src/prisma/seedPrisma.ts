@@ -1,4 +1,5 @@
-import { faker } from "@faker-js/faker";
+import { withSource } from "../random";
+import { createSource, type LocaleOption } from "../locale";
 import { ensureNotProduction } from "../utils/envCheck";
 import { defaults } from "../config/defaults";
 import { createLogger, type Logger } from "../utils/logger";
@@ -10,7 +11,7 @@ import {
   type PrismaDatamodel,
   type PrismaModelPlan,
 } from "./datamodel";
-import { createRowEngine } from "./engine";
+import { createRowEngine, type RowOwner } from "./engine";
 import { planPrismaRelations } from "./relations";
 import {
   orderModels,
@@ -32,6 +33,11 @@ export interface PrismaSeedOptions {
   dropBeforeSeed?: boolean;
   useTransactions?: boolean;
   seed?: number; // deterministic seeding
+  /**
+   * Names, places and phone numbers of a language or country, such as "fr" or
+   * "en_GM", or lists of your own. Free text stays English.
+   */
+  locale?: LocaleOption;
   /** Fixed values or functions for specific fields, keyed by model name then field name */
   overrides?: SeedOverrides;
   /**
@@ -57,7 +63,14 @@ export async function seedPrisma(
   options: PrismaSeedOptions = {},
 ): Promise<SeedSummary> {
   ensureNotProduction();
+  const source = createSource(options.locale, options.seed);
+  return withSource(source, () => runSeed(prisma, options));
+}
 
+async function runSeed(
+  prisma: PrismaClientLike,
+  options: PrismaSeedOptions,
+): Promise<SeedSummary> {
   const {
     docsPerModel = defaults.docsPerModel,
     includeModels,
@@ -71,7 +84,6 @@ export async function seedPrisma(
 
   const logger = userLogger ?? createLogger(verbose);
   if (seed !== undefined) {
-    faker.seed(seed);
     logger.info(`Using deterministic seed: ${seed}`);
   }
 
@@ -144,7 +156,7 @@ export async function seedPrisma(
   const run = async (client: any) => {
     // Rows made in this run, per model
     const made: Record<string, Record<string, any>[]> = {};
-    const { delegateFor, insertRow, keyRows, connect } = createRowEngine({
+    const { delegateFor, insertRows, keyRows, connect } = createRowEngine({
       client,
       plans,
       canCreate: (model) => included.has(model),
@@ -188,30 +200,26 @@ export async function seedPrisma(
 
       // One entry per row: the parent it belongs to, if a relation says so
       const childRule = childRules.find((r) => r.child === plan.name);
-      const owners: (Record<string, any> | undefined)[] = childRule
+      const owners: (RowOwner | undefined)[] = childRule
         ? (made[childRule.parent] ?? []).flatMap((row) =>
-            Array(pickCount(childRule.range)).fill(row),
+            Array(pickCount(childRule.range)).fill({
+              relation: childRule.relation,
+              row,
+            }),
           )
         : Array(countForModel).fill(undefined);
 
+      let rows: (Record<string, any> | null)[];
+      try {
+        rows = await insertRows(plan, owners);
+      } catch (e: any) {
+        throw new Error(
+          `Failed to insert into '${plan.name}'. ${e?.message || e}`,
+        );
+      }
       let inserted = 0;
-      for (const owner of owners) {
-        let created;
-        try {
-          created = await insertRow(
-            plan,
-            0,
-            undefined,
-            childRule && owner
-              ? { relation: childRule.relation, row: owner }
-              : undefined,
-          );
-        } catch (e: any) {
-          throw new Error(
-            `Failed to insert into '${plan.name}'. ${e?.message || e}`,
-          );
-        }
-        if (!created && owner) {
+      for (const [i, created] of rows.entries()) {
+        if (!created && owners[i]) {
           warnOnce(
             `Some '${childRule!.parent}' rows got fewer '${plan.name}' rows than asked for: ` +
               `could not generate more that satisfy its unique constraints.`,

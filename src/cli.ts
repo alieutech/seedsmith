@@ -13,6 +13,7 @@ import {
   USAGE,
   type CliOptions,
 } from "./cliOptions";
+import { checkOutputFile, writeOutputFile } from "./exportFile";
 import { runInit } from "./init";
 import {
   chooseOrm,
@@ -234,6 +235,7 @@ async function runPrisma(
       dropBeforeSeed: options.dropBeforeSeed,
       useTransactions: options.useTransactions,
       seed: options.seed,
+      locale: options.locale,
       overrides: options.overrides,
       relations: options.relations,
       dryRun: options.dryRun,
@@ -308,6 +310,12 @@ async function main() {
   } catch (err: any) {
     throw new CliError(`${err?.message || err}\n\n${USAGE}`);
   }
+  const out = cli.out && path.resolve(cwd, cli.out);
+  try {
+    if (out) checkOutputFile(out, hasFlag(argv, "--force"));
+  } catch (e: any) {
+    throw new CliError(e?.message || String(e));
+  }
   const options: SeedOptions = {
     ...cli.seedOptions,
     logger: createLogger(Boolean(cli.seedOptions.verbose)),
@@ -329,7 +337,14 @@ async function main() {
     orm === "prisma"
       ? await runPrisma(cwd, project, cli, options, config)
       : await runMongoose(cwd, project, cli, options);
-  printSummary(summary);
+  if (!out) return printSummary(summary);
+  try {
+    writeOutputFile(out, summary);
+  } catch (e: any) {
+    throw new CliError(`Could not write ${cli.out}. ${e?.message || e}`);
+  }
+  console.table(summary.generated);
+  console.log(`Saved to ${cli.out}. Nothing was written to the database.`);
 }
 
 main().catch((err) => {

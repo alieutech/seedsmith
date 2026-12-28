@@ -114,6 +114,21 @@ const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const admin = await factory.create("User", { role: "ADMIN" });
   const post = await factory.create("Post", { authorId: admin.id });
   out.factory = [admin.role, post.authorId === admin.id];
+
+  // Bulk inserts, also when some rows collide, and one by one for an extended client
+  const { count } = await seedPrisma(prisma, {
+    datamodel, includeModels: ["Tag"], docsPerModel: 700, logger, seed: 3,
+    overrides: { Tag: { name: (f, { index }) => index === 650 && !out.retried ? ((out.retried = true), "n0") : "n" + index } },
+  }).then(async () => ({ count: await prisma.tag.findMany({ where: { name: { startsWith: "n" } } }) }));
+  out.bulk = [count.length, new Set(count.map((t) => t.name)).size];
+  let creates = 0;
+  const extended = prisma.$extends({ query: { tag: { create({ args, query }) {
+    creates++;
+    args.data.name = "hook" + creates;
+    return query(args);
+  } } } });
+  await seedPrisma(extended, { datamodel, includeModels: ["Tag"], docsPerModel: 5, logger });
+  out.extension = [creates, await prisma.tag.count({ where: { name: { startsWith: "hook" } } })];
   await prisma.$disconnect();
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -220,6 +235,9 @@ describe("a real Prisma client", () => {
       error: expect.stringMatching(/boom/),
       usersAfterRollback: 4,
       factory: ["ADMIN", true],
+      retried: true,
+      bulk: [700, 700],
+      extension: [5, 5],
     });
     expect((await contents()).broken).toBe(0);
   });

@@ -1,4 +1,4 @@
-import { faker } from "@faker-js/faker";
+import { faker } from "../random";
 import {
   PartialInsertError,
   type SeedAdapter,

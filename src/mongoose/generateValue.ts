@@ -1,5 +1,6 @@
 import type mongoose from "mongoose";
-import { faker } from "@faker-js/faker";
+import { orderDates } from "../dates";
+import { english, faker } from "../random";
 import type { FieldDescriptor } from "./extractSchema";
 import {
   dateForName,
@@ -11,7 +12,9 @@ import {
 
 // Resolves to null when the referenced model has no documents and cannot be seeded
 export type RefResolver = (
-  refModel: string
+  refModel: string,
+  /** Whether the document is invalid without it */
+  required?: boolean
 ) => Promise<mongoose.Types.ObjectId | null>;
 
 export interface GenerateOptions extends NameContext {
@@ -171,7 +174,7 @@ async function generateOne(
 
   // Refs are usually ObjectIds, but follow the type of the target's _id
   if (ref && !["ObjectId", "ObjectID"].includes(instance)) {
-    const id: unknown = await resolveRef(ref);
+    const id: unknown = await resolveRef(ref, field.required);
     const fits = instance !== "Number" || typeof id === "number";
     if (id !== null && fits) return id;
     if (!field.required) return undefined;
@@ -198,7 +201,7 @@ async function generateOne(
     case "ObjectID":
     case "ObjectId": {
       if (!ref) return new (mongooseTypes().ObjectId)();
-      const id = await resolveRef(ref);
+      const id = await resolveRef(ref, field.required);
       // Required refs get a placeholder id so the document still validates
       return id ?? (field.required ? new (mongooseTypes().ObjectId)() : undefined);
     }
@@ -215,7 +218,7 @@ async function generateOne(
     case "UUID":
       return faker.string.uuid();
     case "Mixed":
-      return { note: generateNamedString("note"), tag: faker.word.noun() };
+      return { note: generateNamedString("note"), tag: english.word.noun() };
     case "Embedded":
       return buildDocument(field.fields ?? [], resolveRef, {
         ...opts,
@@ -229,7 +232,7 @@ async function generateOne(
       const map: Record<string, any> = {};
       const size = faker.number.int({ min: 1, max: 3 });
       for (let i = 0; i < size; i++) {
-        const key = faker.word.noun().replace(/[.$]/g, "");
+        const key = english.word.noun().replace(/[.$]/g, "");
         const val = await generateValue(of, resolveRef, opts);
         if (key && val !== undefined) map[key] = val;
       }
@@ -276,6 +279,7 @@ export async function generateValue(
     const val = await generateValue(item, resolveRef, {
       ...opts,
       people: new Map(),
+      places: new Map(),
     });
     if (val !== undefined) arr.push(val);
   }
@@ -300,7 +304,11 @@ export async function buildDocument(
   skip?: (path: string) => boolean
 ): Promise<Record<string, any>> {
   const doc: Record<string, any> = {};
-  opts = { ...opts, people: opts.people ?? new Map() };
+  opts = {
+    ...opts,
+    people: opts.people ?? new Map(),
+    places: opts.places ?? new Map(),
+  };
   for (const field of fields) {
     if (skip?.(field.path)) continue;
     let val: any;
@@ -313,5 +321,10 @@ export async function buildDocument(
     }
     if (val !== undefined) setDeep(doc, field.path, val);
   }
+  orderDates(
+    fields,
+    (path) => path.split(".").reduce<any>((value, key) => value?.[key], doc),
+    (path, date) => setDeep(doc, path, date),
+  );
   return doc;
 }

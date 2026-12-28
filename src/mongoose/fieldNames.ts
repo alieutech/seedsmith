@@ -1,4 +1,4 @@
-import { faker } from "@faker-js/faker";
+import { currentSource, english, faker, withSource, type Place } from "../random";
 
 interface Person {
   firstName: string;
@@ -13,6 +13,8 @@ export interface NameContext {
   parents?: string[];
   /** People already invented for this document, so that name and email agree */
   people?: Map<string, Person>;
+  /** Places already picked for this document, so that city and state agree */
+  places?: Map<string, Place>;
 }
 
 /** Splits "shippingZipCode", "zip_code" or "imageURL" into lower-case words. */
@@ -38,11 +40,11 @@ const code = (length: number) =>
   faker.string.alphanumeric({ length, casing: "upper" });
 
 function titleWords(): string {
-  return `${capitalize(faker.word.adjective())} ${capitalize(faker.word.noun())}`;
+  return `${capitalize(english.word.adjective())} ${capitalize(english.word.noun())}`;
 }
 
 function sentence(): string {
-  const { adjective, noun, verb, adverb } = faker.word;
+  const { adjective, noun, verb, adverb } = english.word;
   return oneOf([
     () => `The ${adjective()} ${noun()} will ${adverb()} ${verb()} the ${noun()}.`,
     () => `Every ${noun()} can ${verb()} the ${adjective()} ${noun()}.`,
@@ -56,7 +58,7 @@ function sentences(min: number, max: number): string {
 }
 
 function headline(): string {
-  const { adjective, noun, verb } = faker.word;
+  const { adjective, noun, verb } = english.word;
   return oneOf([
     () => `How to ${verb()} the ${adjective()} ${noun()}`,
     () => `The ${adjective()} ${noun()} and the ${noun()}`,
@@ -70,7 +72,13 @@ const product = () => faker.commerce.productName();
 const url = () => faker.internet.url();
 const image = () => faker.image.url();
 const avatar = () => faker.image.avatar();
-const phone = () => faker.phone.number({ style: "national" });
+const phone = () => {
+  try {
+    return faker.phone.number({ style: "national" });
+  } catch {
+    return faker.phone.number(); // the locale has no national format
+  }
+};
 const street = () => faker.location.streetAddress();
 const zip = () => faker.location.zipCode();
 const state = () => faker.location.state();
@@ -107,7 +115,7 @@ const STRINGS: Record<string, Generator> = {
   macaddress: () => faker.internet.mac(),
   useragent: () => faker.internet.userAgent(),
   slug: () =>
-    faker.helpers.slugify(`${titleWords()} ${faker.word.noun()}`).toLowerCase(),
+    faker.helpers.slugify(`${titleWords()} ${english.word.noun()}`).toLowerCase(),
   // images
   avatar,
   avatarurl: avatar,
@@ -207,7 +215,7 @@ const STRINGS: Record<string, Generator> = {
   review: shortText,
   feedback: shortText,
   reason: sentence,
-  question: () => `How do you ${faker.word.verb()} the ${faker.word.adjective()} ${faker.word.noun()}?`,
+  question: () => `How do you ${english.word.verb()} the ${english.word.adjective()} ${english.word.noun()}?`,
   answer: shortText,
   // small vocabularies
   status: () => oneOf(["active", "inactive", "pending"]),
@@ -216,10 +224,10 @@ const STRINGS: Record<string, Generator> = {
   colour: () => faker.color.human(),
   colorcode: () => faker.color.rgb(),
   hexcolor: () => faker.color.rgb(),
-  tag: () => faker.word.noun(),
-  keyword: () => faker.word.noun(),
-  type: () => faker.word.noun(),
-  kind: () => faker.word.noun(),
+  tag: () => english.word.noun(),
+  keyword: () => english.word.noun(),
+  type: () => english.word.noun(),
+  kind: () => english.word.noun(),
   genre: () => faker.music.genre(),
   // technical
   id: () => faker.string.uuid(),
@@ -275,7 +283,7 @@ const THINGS: Record<string, Generator> = {
   job: jobTitle,
   position: jobTitle,
   color: () => faker.color.human(),
-  tag: () => faker.word.noun(),
+  tag: () => english.word.noun(),
   file: () => faker.system.commonFileName(),
   ...Object.fromEntries(
     [
@@ -331,20 +339,47 @@ function personEmail({ firstName, lastName }: Person, maxLength = 100): string {
 }
 
 function personUsername(person: Person): string {
-  return faker.internet.username(person).replace(/[^\w.-]/g, "");
+  const name = faker.internet.username(person).replace(/[^\w.-]/g, "");
+  return /[A-Za-z]/.test(name) ? name : `user${faker.string.numeric(5)}`;
 }
 
 function personFor(owner: string[], ctx: NameContext): Person {
   const key = owner.filter((word) => !SAME_PERSON.has(word)).join(" ");
   let person = ctx.people?.get(key);
   if (!person) {
+    const sex = currentSource().matchSex ? faker.person.sexType() : undefined;
     person = {
-      firstName: faker.person.firstName(),
-      lastName: faker.person.lastName(),
+      firstName: faker.person.firstName(sex),
+      lastName: faker.person.lastName(sex),
     };
     ctx.people?.set(key, person);
   }
   return person;
+}
+
+function fullName({ firstName, lastName }: Person): string {
+  const { familyNameFirst } = currentSource();
+  return familyNameFirst === undefined
+    ? `${firstName} ${lastName}`
+    : `${lastName}${familyNameFirst}${firstName}`;
+}
+
+const STATE_KEYS = new Set(["state", "province", "region"]);
+const CITY_KEYS = new Set(["city", "town"]);
+
+// With known towns, the city and state of one address belong together
+function placePart(key: string, owner: string[], ctx: NameContext): string | undefined {
+  const { places } = currentSource();
+  if (!places) return undefined;
+  if (key === "location") return `${oneOf(places).city}, ${faker.location.country()}`;
+  if (!CITY_KEYS.has(key) && !STATE_KEYS.has(key)) return undefined;
+  const id = owner.join(" ");
+  let place = ctx.places?.get(id);
+  if (!place) {
+    place = oneOf(places);
+    ctx.places?.set(id, place);
+  }
+  return CITY_KEYS.has(key) ? place.city : place.state;
 }
 
 const has = (record: object, key: string) =>
@@ -363,6 +398,23 @@ function findSuffix(words: string[], record: object) {
 export function generateNamedString(
   path: string,
   ctx: NameContext = {},
+  maxLength?: number,
+): string {
+  try {
+    return namedString(path, ctx, maxLength);
+  } catch (e) {
+    // Some locales declare that a thing does not exist there, such as zip codes
+    const source = currentSource();
+    if (source.faker === source.english) throw e;
+    return withSource({ faker: source.english, english: source.english }, () =>
+      namedString(path, ctx, maxLength),
+    );
+  }
+}
+
+function namedString(
+  path: string,
+  ctx: NameContext,
   maxLength?: number,
 ): string {
   const segments = [...(ctx.parents ?? []), ...path.split(".")];
@@ -401,7 +453,12 @@ export function generateNamedString(
       return faker.commerce.productDescription();
     }
   }
-  if (found) return STRINGS[found.key]();
+  if (found) {
+    return (
+      placePart(found.key, [...parentWords, ...found.before], ctx) ??
+      STRINGS[found.key]()
+    );
+  }
 
   if (words.join("") === "fullname" || words[words.length - 1] === "name") {
     const prefix = words.length > 1 ? words[words.length - 2] : undefined;
@@ -412,17 +469,17 @@ export function generateNamedString(
       return titleWords();
     }
     const person = personFor([...parentWords, ...words.slice(0, -1)], ctx);
-    return `${person.firstName} ${person.lastName}`;
+    return fullName(person);
   }
 
-  return faker.word.words({ count: { min: 2, max: 4 } });
+  return english.word.words({ count: { min: 2, max: 4 } });
 }
 
 /** More text of the same kind, for a value that is shorter than its field allows. */
 export function extendText(value: string): string {
   return /[.!?]$/.test(value)
     ? `${value} ${sentence()}`
-    : `${value} ${faker.word.noun()}`;
+    : `${value} ${english.word.noun()}`;
 }
 
 export interface NumberRange {

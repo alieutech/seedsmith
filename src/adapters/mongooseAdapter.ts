@@ -1,11 +1,14 @@
 import type mongoose from "mongoose";
-import { faker } from "@faker-js/faker";
+import { canInsertInBulk } from "../mongoose/bulk";
+import { faker } from "../random";
 import {
   PartialInsertError,
   type SeedAdapter,
   type SeedAdapterModel,
   type SeedSession,
 } from "./types";
+
+const BULK_SIZE = 500;
 
 /**
  * Wraps a Mongoose ClientSession as a SeedSession.
@@ -78,9 +81,23 @@ class MongooseAdapterModel implements SeedAdapterModel<mongoose.Types.ObjectId> 
   ): Promise<number> {
     const mongooseSession =
       session && session instanceof MongooseSession ? session.raw : undefined;
-    // Insert in order, one at a time: sessions require it, and it lets us report
-    // exactly how many documents were written if one of them fails.
     let inserted = 0;
+    if (docs.length > 1 && canInsertInBulk(this.model)) {
+      while (inserted < docs.length) {
+        const chunk = docs.slice(inserted, inserted + BULK_SIZE);
+        try {
+          await this.model.insertMany(chunk, { session: mongooseSession });
+        } catch (e: any) {
+          // In order, so the ones before the failure are written and the rest are not
+          const written = e?.insertedDocs?.length ?? e?.result?.insertedCount ?? 0;
+          throw new PartialInsertError(e?.message || String(e), inserted + written, e);
+        }
+        inserted += chunk.length;
+      }
+      return inserted;
+    }
+    // One at a time, so that save hooks run in order and we can report exactly
+    // how many documents were written if one of them fails.
     for (const doc of docs) {
       try {
         await this.model.create([doc], { session: mongooseSession });
