@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- CLI: `--uri` (or `uri` in the config file) together with `prismaClient` is now an error. The connection string was shown but never applied, so rows could be written to a different database than the one displayed, without confirmation.
+- CLI: the confirmation for non-local databases says when `--drop` will delete existing data.
+- Prisma adapter: `useTransactions` runs in one interactive transaction. Writes were previously queued until the end, and single inserts and deletes ran outside the transaction.
+- Prisma adapter: a row that cannot be inserted is retried with new unique values and then fails the run. It used to be skipped silently.
+- `SeedAdapterModel.randomId` and `drop` receive the session as an optional argument.
+
+### Fixed
+
+- `seedDatabase` with a non-Mongoose adapter looked up and created referenced rows in MongoDB; it now uses the adapter.
+- MongoDB transactions: unique values are checked before each insert, because a duplicate key aborts the transaction and could not be retried.
+- A warning is logged when an adapter skips duplicate rows.
+
 ## 0.4.0
 
 ### Added

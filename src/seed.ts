@@ -22,7 +22,12 @@ import {
   type SeedAdapter,
   type SeedSession,
 } from "./adapters/types";
-import { createMongooseAdapter } from "./adapters/mongooseAdapter";
+import {
+  createMongooseAdapter,
+  fetchRandomId,
+  MongooseAdapter,
+} from "./adapters/mongooseAdapter";
+import { findUniqueCollision } from "./mongoose/uniqueCollision";
 import { loadModelsFromDir } from "./project/loadModules";
 import {
   applyOverrides,
@@ -31,6 +36,9 @@ import {
   validateOverrides,
   type SeedOverrides,
 } from "./overrides";
+
+// Tries per document before a unique collision counts as a failure
+const MAX_ATTEMPTS = 3;
 
 export interface SeedOptions {
   modelsPath?: string; // Directory of model files (.js or .ts, subfolders included) that register with mongoose
@@ -69,22 +77,6 @@ function normalizeList(input?: string[] | string): string[] | undefined {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-export async function fetchRandomId(
-  model: mongooseType.Model<any>,
-  rawSession?: mongooseType.ClientSession,
-): Promise<mongooseType.Types.ObjectId | null> {
-  // Inside a transaction, read through the session so uncommitted documents are visible
-  const count = rawSession
-    ? await model.countDocuments({}).session(rawSession)
-    : await model.estimatedDocumentCount();
-  if (count === 0) return null;
-  const skip = faker.number.int({ min: 0, max: Math.max(0, count - 1) });
-  const query = model.findOne({}, { _id: 1 }).skip(skip).lean();
-  if (rawSession) query.session(rawSession);
-  const doc: any = await query;
-  return doc?._id ?? null;
 }
 
 function collectRefs(fields: FieldDescriptor[], out: Set<string>) {
@@ -181,6 +173,8 @@ export async function seedDatabase(
   // Create adapter (use provided or default to Mongoose)
   const adapter: SeedAdapter =
     options.adapter ?? createMongooseAdapter(mongoose);
+  // Other adapters keep the rows elsewhere, so refs are looked up and created through them
+  const usesMongoose = adapter instanceof MongooseAdapter;
 
   // Start session if transactions enabled
   let session: SeedSession | null = null;
@@ -188,7 +182,9 @@ export async function seedDatabase(
     session = await adapter.startSession();
   }
   const rawSession: mongooseType.ClientSession | undefined =
-    session && "raw" in session ? (session as any).raw : undefined;
+    usesMongoose && session && "raw" in session
+      ? (session as any).raw
+      : undefined;
 
   const warned = new Set<string>();
   const warnOnce = (message: string) => {
@@ -239,6 +235,17 @@ export async function seedDatabase(
       if (generated && generated.length) {
         return faker.helpers.arrayElement(generated);
       }
+      if (!usesMongoose) {
+        // A dry run may be offline
+        if (dryRun) return null;
+        let adapterModel;
+        try {
+          adapterModel = adapter.getModel(modelName);
+        } catch {
+          return null; // not registered with the adapter
+        }
+        return (await adapterModel.randomId(session)) as any;
+      }
       // Models outside this run can still be linked to if they already have documents
       const model = models[modelName] ?? mongoose.models[modelName];
       if (!model) return null;
@@ -260,6 +267,9 @@ export async function seedDatabase(
       // skipRefs avoids infinite recursion on stubs
       const doc = await buildFor(modelName, { skipRefs: true });
       if (dryRun) return (await recordDryDoc(modelName, doc))._id;
+      if (!usesMongoose) {
+        return (await adapter.getModel(modelName).insertOne(doc, session)) as any;
+      }
       // Pass session to create if available
       const created = await model.create([doc], { session: rawSession });
       const result = Array.isArray(created) ? created[0] : created;
@@ -297,7 +307,7 @@ export async function seedDatabase(
       for (const name of Object.keys(models)) {
         try {
           const adapterModel = adapter.getModel(name);
-          await adapterModel.drop();
+          await adapterModel.drop(session);
         } catch (e: any) {
           // ignore if collection doesn't exist
           if (e && e.codeName !== "NamespaceNotFound") {
@@ -349,11 +359,65 @@ export async function seedDatabase(
         continue;
       }
 
-      // Insert via adapter with retry for uniqueness errors
+      // On retry, regenerate the fields that can collide
+      const modelOverrides = overrides?.[name];
+      const regenerable = descriptor.fields.filter(
+        (f) => f.path !== "_id" && !isOverridden(f.path, modelOverrides),
+      );
+      const uniqueFields = regenerable.filter((f) => f.unique);
+      const fallbackField = regenerable.find(
+        (f) => f.instance === "String" || f.instance === "Number",
+      );
+      const retryFields = uniqueFields.length
+        ? uniqueFields
+        : fallbackField
+          ? [fallbackField]
+          : [];
+      const regenerate = async (
+        d: Record<string, any>,
+        fields: FieldDescriptor[],
+      ) => {
+        for (const field of fields) {
+          const val = await generateValue(field, refResolver, genOptions);
+          if (val !== undefined) setDeep(d, field.path, val);
+        }
+        // override functions get another chance to produce a unique value
+        await applyOverrides(d, modelOverrides, {
+          model: name,
+          index: docIndexes.get(d) ?? 0,
+        });
+      };
+
       const adapterModel = adapter.getModel(name);
       let inserted = 0;
+      if (rawSession) {
+        // MongoDB aborts the transaction on a duplicate key, so there is no
+        // retrying after the fact: look for collisions before each insert.
+        for (const d of docs) {
+          for (let attempts = 1; attempts < MAX_ATTEMPTS; attempts++) {
+            const paths = await findUniqueCollision(models[name], d, rawSession);
+            if (!paths) break;
+            const colliding = regenerable.filter((f) =>
+              paths.some((p) => p === f.path || p.startsWith(`${f.path}.`)),
+            );
+            await regenerate(d, colliding.length ? colliding : retryFields);
+          }
+          await adapterModel.insertOne(d, session);
+          inserted += 1;
+        }
+        summary.inserted[name] = inserted;
+        logger.info(`Seeded ${inserted} document(s) for '${name}'.`);
+        continue;
+      }
+
+      // Insert via adapter with retry for uniqueness errors
       try {
         inserted = await adapterModel.insertMany(docs, session);
+        if (inserted < docs.length) {
+          logger.warn(
+            `Only ${inserted} of ${docs.length} document(s) were inserted for '${name}'; the others were skipped as duplicates.`,
+          );
+        }
       } catch (e: any) {
         logger.warn(
           `Batch insert failed for '${name}'. Falling back to individual inserts. ${
@@ -364,42 +428,19 @@ export async function seedDatabase(
         const alreadyInserted =
           e instanceof PartialInsertError ? e.insertedCount : 0;
         inserted = alreadyInserted;
-        // On retry, regenerate the fields that can collide
-        const modelOverrides = overrides?.[name];
-        const regenerable = descriptor.fields.filter(
-          (f) => f.path !== "_id" && !isOverridden(f.path, modelOverrides),
-        );
-        const uniqueFields = regenerable.filter((f) => f.unique);
-        const fallbackField = regenerable.find(
-          (f) => f.instance === "String" || f.instance === "Number",
-        );
-        const retryFields = uniqueFields.length
-          ? uniqueFields
-          : fallbackField
-            ? [fallbackField]
-            : [];
         // retry individually
         for (const d of docs.slice(alreadyInserted)) {
           let attempts = 0;
-          const MAX_RETRIES = 3;
-          while (attempts < MAX_RETRIES) {
+          while (attempts < MAX_ATTEMPTS) {
             try {
               await adapterModel.insertOne(d, session);
               inserted += 1;
               break;
             } catch (err: any) {
               attempts++;
-              if (attempts >= MAX_RETRIES) throw err;
+              if (attempts >= MAX_ATTEMPTS) throw err;
               // regenerate the colliding fields to try unique again
-              for (const field of retryFields) {
-                const val = await generateValue(field, refResolver, genOptions);
-                if (val !== undefined) setDeep(d, field.path, val);
-              }
-              // override functions get another chance to produce a unique value
-              await applyOverrides(d, modelOverrides, {
-                model: name,
-                index: docIndexes.get(d) ?? 0,
-              });
+              await regenerate(d, retryFields);
             }
           }
         }

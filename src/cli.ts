@@ -59,6 +59,12 @@ async function loadConfig(cwd: string): Promise<Record<string, any>> {
   }
 }
 
+function writeAction(options: SeedOptions): string {
+  return options.dropBeforeSeed
+    ? "DELETE all existing data for the seeded models, then write to"
+    : "write to";
+}
+
 /** Auto-detected databases that are not local need a yes before anything is written. */
 async function confirmTarget(
   display: string,
@@ -128,7 +134,7 @@ async function runMongoose(
     );
     // A connection string the user typed or configured is taken as intended
     if (foundIn && !target.local && !options.dryRun) {
-      await confirmTarget(target.display, "write to", cli.yes);
+      await confirmTarget(target.display, writeAction(options), cli.yes);
     }
   }
 
@@ -149,6 +155,13 @@ async function runPrisma(
 ): Promise<SeedSummary> {
   let client: any = config.prismaClient;
   let datamodel: any;
+  if (client && cli.uri) {
+    throw new CliError(
+      "A connection string (--uri, or `uri` in the config file) cannot be combined with `prismaClient`: " +
+        "the client is already set up with its own database. Remove one of the two.",
+    );
+  }
+  const configuredClient = Boolean(client);
   if (typeof client === "function") client = await client();
 
   if (!client) {
@@ -190,8 +203,17 @@ async function runPrisma(
       found?.variable ? ` (from ${found.variable})` : ""
     }`,
   );
+  if (configuredClient) {
+    console.log(
+      "          Using `prismaClient` from the config file; if it sets its own connection, that one is used instead.",
+    );
+  }
   if (!cli.uri && !target?.local && !options.dryRun) {
-    await confirmTarget(target?.display ?? "the configured database", "write to", cli.yes);
+    await confirmTarget(
+      target?.display ?? "the configured database",
+      writeAction(options),
+      cli.yes,
+    );
   }
 
   try {

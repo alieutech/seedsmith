@@ -108,7 +108,7 @@ module.exports = {
 };
 ```
 
-For Prisma, if your client needs constructor options (a driver adapter, for example) or is generated to a custom folder, hand it to the CLI:
+For Prisma, if your client needs constructor options (a driver adapter, for example) or is generated to a custom folder, hand it to the CLI. The client brings its own connection, so this cannot be combined with `--uri` or `uri`:
 
 ```js
 module.exports = {

@@ -1,4 +1,5 @@
 import type mongoose from "mongoose";
+import { faker } from "@faker-js/faker";
 import {
   PartialInsertError,
   type SeedAdapter,
@@ -30,6 +31,22 @@ class MongooseSession implements SeedSession {
   }
 }
 
+export async function fetchRandomId(
+  model: mongoose.Model<any>,
+  rawSession?: mongoose.ClientSession,
+): Promise<mongoose.Types.ObjectId | null> {
+  // Inside a transaction, read through the session so uncommitted documents are visible
+  const count = rawSession
+    ? await model.countDocuments({}).session(rawSession)
+    : await model.estimatedDocumentCount();
+  if (count === 0) return null;
+  const skip = faker.number.int({ min: 0, max: Math.max(0, count - 1) });
+  const query = model.findOne({}, { _id: 1 }).skip(skip).lean();
+  if (rawSession) query.session(rawSession);
+  const doc: any = await query;
+  return doc?._id ?? null;
+}
+
 /**
  * Wraps a Mongoose Model as a SeedAdapterModel.
  */
@@ -44,13 +61,13 @@ class MongooseAdapterModel implements SeedAdapterModel<mongoose.Types.ObjectId> 
     return this.model.estimatedDocumentCount();
   }
 
-  async randomId(): Promise<mongoose.Types.ObjectId | null> {
-    const count = await this.estimatedCount();
-    if (count === 0) return null;
-    // Use Math.random for simplicity; caller can seed faker externally
-    const skip = Math.floor(Math.random() * count);
-    const doc = await this.model.findOne({}, { _id: 1 }).skip(skip).lean();
-    return (doc as any)?._id ?? null;
+  async randomId(
+    session?: SeedSession | null,
+  ): Promise<mongoose.Types.ObjectId | null> {
+    return fetchRandomId(
+      this.model,
+      session instanceof MongooseSession ? session.raw : undefined,
+    );
   }
 
   async insertMany(

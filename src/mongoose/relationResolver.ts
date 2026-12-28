@@ -10,7 +10,8 @@ export interface ResolveContext {
 export function makeRefResolver(ctx: ResolveContext) {
   return async (refModel: string): Promise<mongoose.Types.ObjectId | null> => {
     const existing = await ctx.fetchRandomId(refModel);
-    if (existing) return existing;
+    // Adapters may use ids such as 0
+    if (existing !== null) return existing;
     return await ctx.createStub(refModel);
   };
 }

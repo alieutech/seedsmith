@@ -322,4 +322,25 @@ describe("CLI, end to end", () => {
     expect(result.stderr).toMatch(/Refusing to write to .* Re-run with --yes/);
     expect(result.stdout + result.stderr).not.toMatch(/s3cret/);
   });
+
+  it("says that --drop deletes data before asking for confirmation", async () => {
+    const dir = typeScriptProject({
+      ".env": "MONGO_URI=mongodb+srv://bob:s3cret@cluster0.example.mongodb.net/prod\n",
+    });
+    const result = await cli(dir, "--drop");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/Refusing to DELETE all existing data for the seeded models/);
+  });
+
+  it("refuses a connection string it could not apply to a configured Prisma client", async () => {
+    const dir = project({
+      "package.json": "{}",
+      "seed.config.js":
+        'module.exports = { orm: "prisma", prismaClient: () => { throw new Error("client was created"); } };\n',
+    });
+    const result = await cli(dir, "--uri", "postgresql://localhost/dev");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/cannot be combined with `prismaClient`/);
+    expect(result.stderr).not.toMatch(/client was created/);
+  });
 });

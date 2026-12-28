@@ -24,7 +24,8 @@ export class PartialInsertError extends Error {
 export interface SeedAdapterModel<ID = unknown> {
   name: string;
   estimatedCount(): Promise<number>;
-  randomId(): Promise<ID | null>;
+  // Given a session, should also see the rows written in it
+  randomId(session?: SeedSession | null): Promise<ID | null>;
   // May throw PartialInsertError if some documents were written before a failure
   insertMany(
     docs: Record<string, any>[],
@@ -34,7 +35,7 @@ export interface SeedAdapterModel<ID = unknown> {
     doc: Record<string, any>,
     session?: SeedSession | null
   ): Promise<ID>;
-  drop(): Promise<void>;
+  drop(session?: SeedSession | null): Promise<void>;
 }
 
 export interface SeedAdapter<ID = unknown> {
