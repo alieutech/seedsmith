@@ -1,4 +1,5 @@
-import { faker, type Faker } from "@faker-js/faker";
+import type { Faker } from "@faker-js/faker";
+import { currentSource } from "./random";
 import { setDeep } from "./mongoose/generateValue";
 
 export interface OverrideContext {
@@ -85,7 +86,7 @@ export async function applyOverrides(
     try {
       value =
         typeof override === "function"
-          ? await (override as OverrideFunction)(faker, { ...ctx, doc })
+          ? await (override as OverrideFunction)(currentSource().faker, { ...ctx, doc })
           : override;
     } catch (e: any) {
       throw new Error(

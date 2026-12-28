@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `locale` option for `seedDatabase`, `seedPrisma`, factories and `seed.config.js`, and `--locale` for the CLI: names, places, phone numbers and companies of a language or country, such as `fr` or `pt_BR`.
+- `en_GM`, a locale for The Gambia: names, towns with their regions, streets, `+220` phone numbers and the dalasi.
+- `locale` also accepts your own lists of names, places, streets, phone formats and companies.
+
 ## 0.5.0
 
 ### Added

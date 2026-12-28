@@ -1,5 +1,8 @@
 export { seedDatabase } from "./seed";
 export type { SeedOptions, SeedSummary } from "./seed";
+export { localeNames } from "./locale";
+export type { LocaleOption, CustomLocale } from "./locale";
+export type { Place } from "./random";
 export type { SeedRelations, RelationCount } from "./relations";
 export type {
   SeedOverrides,

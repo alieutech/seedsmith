@@ -1,4 +1,5 @@
-import { faker } from "@faker-js/faker";
+import { withSource } from "../random";
+import { createSource, type LocaleOption } from "../locale";
 import { ensureNotProduction } from "../utils/envCheck";
 import { defaults } from "../config/defaults";
 import { createLogger, type Logger } from "../utils/logger";
@@ -32,6 +33,11 @@ export interface PrismaSeedOptions {
   dropBeforeSeed?: boolean;
   useTransactions?: boolean;
   seed?: number; // deterministic seeding
+  /**
+   * Names, places and phone numbers of a language or country, such as "fr" or
+   * "en_GM", or lists of your own. Free text stays English.
+   */
+  locale?: LocaleOption;
   /** Fixed values or functions for specific fields, keyed by model name then field name */
   overrides?: SeedOverrides;
   /**
@@ -57,7 +63,14 @@ export async function seedPrisma(
   options: PrismaSeedOptions = {},
 ): Promise<SeedSummary> {
   ensureNotProduction();
+  const source = createSource(options.locale, options.seed);
+  return withSource(source, () => runSeed(prisma, options));
+}
 
+async function runSeed(
+  prisma: PrismaClientLike,
+  options: PrismaSeedOptions,
+): Promise<SeedSummary> {
   const {
     docsPerModel = defaults.docsPerModel,
     includeModels,
@@ -71,7 +84,6 @@ export async function seedPrisma(
 
   const logger = userLogger ?? createLogger(verbose);
   if (seed !== undefined) {
-    faker.seed(seed);
     logger.info(`Using deterministic seed: ${seed}`);
   }
 

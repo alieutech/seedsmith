@@ -1,4 +1,4 @@
-import { faker } from "@faker-js/faker";
+import { faker } from "../random";
 import { generateValue } from "../mongoose/generateValue";
 import type { FieldDescriptor } from "../mongoose/extractSchema";
 import type { NameContext } from "../mongoose/fieldNames";
@@ -183,7 +183,11 @@ export function createRowEngine(opts: RowEngineOptions) {
       Object.prototype.hasOwnProperty.call(modelOverrides, field);
 
     const row: Record<string, any> = {};
-    const ctx: NameContext = { model: plan.name, people: new Map() };
+    const ctx: NameContext = {
+      model: plan.name,
+      people: new Map(),
+      places: new Map(),
+    };
     for (const field of plan.fields) {
       if (overridden(field.path)) continue;
       const val = await generateField(field, ctx);

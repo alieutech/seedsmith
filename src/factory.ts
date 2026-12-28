@@ -1,5 +1,6 @@
 import type mongooseType from "mongoose";
-import { faker } from "@faker-js/faker";
+import { withSource } from "./random";
+import { createSource, type LocaleOption } from "./locale";
 import { ensureNotProduction } from "./utils/envCheck";
 import { createLogger, type Logger } from "./utils/logger";
 import { extractSchema, type ModelDescriptor } from "./mongoose/extractSchema";
@@ -18,6 +19,11 @@ export interface FactoryOptions {
   /** Defaults applied to every document of a model; per-call overrides win over these */
   overrides?: SeedOverrides;
   seed?: number; // deterministic fake data
+  /**
+   * Names, places and phone numbers of a language or country, such as "fr" or
+   * "en_GM", or lists of your own. Free text stays English.
+   */
+  locale?: LocaleOption;
   verbose?: boolean;
   logger?: Logger;
 }
@@ -65,7 +71,7 @@ export function createFactory(
 
   const baseOverrides = validateOverrides(options.overrides);
   const logger = options.logger ?? createLogger(options.verbose);
-  if (options.seed !== undefined) faker.seed(options.seed);
+  const source = createSource(options.locale, options.seed);
 
   const warned = new Set<string>();
   const warnOnce = (message: string) => {
@@ -173,7 +179,7 @@ export function createFactory(
     }
   }
 
-  return {
+  const factory: Factory = {
     async build(name, callOverrides) {
       const Model = modelFor(name);
       const data = await buildData(
@@ -200,5 +206,10 @@ export function createFactory(
       }
       return docs;
     },
+  };
+  return {
+    build: (...args) => withSource(source, () => factory.build(...args)),
+    create: (...args) => withSource(source, () => factory.create(...args)),
+    createMany: (...args) => withSource(source, () => factory.createMany(...args)),
   };
 }

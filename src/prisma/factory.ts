@@ -1,4 +1,5 @@
-import { faker } from "@faker-js/faker";
+import { withSource } from "../random";
+import { createSource, type LocaleOption } from "../locale";
 import { ensureNotProduction } from "../utils/envCheck";
 import { createLogger, type Logger } from "../utils/logger";
 import type { PrismaClientLike } from "../adapters/prismaAdapter";
@@ -20,6 +21,11 @@ export interface PrismaFactoryOptions {
   /** Defaults applied to every row of a model; per-call overrides win over these */
   overrides?: SeedOverrides;
   seed?: number; // deterministic fake data
+  /**
+   * Names, places and phone numbers of a language or country, such as "fr" or
+   * "en_GM", or lists of your own. Free text stays English.
+   */
+  locale?: LocaleOption;
   verbose?: boolean;
   logger?: Logger;
 }
@@ -63,7 +69,7 @@ export function createPrismaFactory(
 
   const overrides = validateOverrides(options.overrides);
   const logger = options.logger ?? createLogger(options.verbose);
-  if (options.seed !== undefined) faker.seed(options.seed);
+  const source = createSource(options.locale, options.seed);
 
   const datamodel = resolveDatamodel(prisma, options.datamodel);
 
@@ -130,7 +136,7 @@ export function createPrismaFactory(
     return row;
   };
 
-  return {
+  const factory: PrismaFactory = {
     async build(name, callOverrides) {
       const plan = planFor(name, callOverrides);
       const rows = engine();
@@ -158,5 +164,10 @@ export function createPrismaFactory(
       }
       return rows as any;
     },
+  };
+  return {
+    build: (...args) => withSource(source, () => factory.build(...args)),
+    create: (...args) => withSource(source, () => factory.create(...args)),
+    createMany: (...args) => withSource(source, () => factory.createMany(...args)),
   };
 }

@@ -234,6 +234,7 @@ async function runPrisma(
       dropBeforeSeed: options.dropBeforeSeed,
       useTransactions: options.useTransactions,
       seed: options.seed,
+      locale: options.locale,
       overrides: options.overrides,
       relations: options.relations,
       dryRun: options.dryRun,

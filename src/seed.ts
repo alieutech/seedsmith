@@ -1,5 +1,6 @@
 import type mongooseType from "mongoose";
-import { faker } from "@faker-js/faker";
+import { faker, withSource } from "./random";
+import { createSource, type LocaleOption } from "./locale";
 import { ensureNotProduction } from "./utils/envCheck";
 import { defaults } from "./config/defaults";
 import {
@@ -62,6 +63,11 @@ export interface SeedOptions {
   dropBeforeSeed?: boolean;
   useTransactions?: boolean;
   seed?: number; // deterministic seeding
+  /**
+   * Names, places and phone numbers of a language or country, such as "fr" or
+   * "en_GM", or lists of your own. Free text stays English.
+   */
+  locale?: LocaleOption;
   /** Fixed values or functions for specific fields, keyed by model name then field path */
   overrides?: SeedOverrides;
   /**
@@ -112,7 +118,14 @@ export async function seedDatabase(
   options: SeedOptions,
 ): Promise<SeedSummary> {
   ensureNotProduction();
+  const source = createSource(options.locale, options.seed);
+  return withSource(source, () => runSeed(mongoose, options));
+}
 
+async function runSeed(
+  mongoose: typeof mongooseType,
+  options: SeedOptions,
+): Promise<SeedSummary> {
   const {
     modelsPath,
     docsPerModel = defaults.docsPerModel,
@@ -127,7 +140,6 @@ export async function seedDatabase(
 
   const logger = userLogger ?? createLogger(verbose);
   if (seed !== undefined) {
-    faker.seed(seed);
     logger.info(`Using deterministic seed: ${seed}`);
   }
 

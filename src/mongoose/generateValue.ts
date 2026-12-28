@@ -1,5 +1,5 @@
 import type mongoose from "mongoose";
-import { faker } from "@faker-js/faker";
+import { english, faker } from "../random";
 import type { FieldDescriptor } from "./extractSchema";
 import {
   dateForName,
@@ -215,7 +215,7 @@ async function generateOne(
     case "UUID":
       return faker.string.uuid();
     case "Mixed":
-      return { note: generateNamedString("note"), tag: faker.word.noun() };
+      return { note: generateNamedString("note"), tag: english.word.noun() };
     case "Embedded":
       return buildDocument(field.fields ?? [], resolveRef, {
         ...opts,
@@ -229,7 +229,7 @@ async function generateOne(
       const map: Record<string, any> = {};
       const size = faker.number.int({ min: 1, max: 3 });
       for (let i = 0; i < size; i++) {
-        const key = faker.word.noun().replace(/[.$]/g, "");
+        const key = english.word.noun().replace(/[.$]/g, "");
         const val = await generateValue(of, resolveRef, opts);
         if (key && val !== undefined) map[key] = val;
       }
@@ -276,6 +276,7 @@ export async function generateValue(
     const val = await generateValue(item, resolveRef, {
       ...opts,
       people: new Map(),
+      places: new Map(),
     });
     if (val !== undefined) arr.push(val);
   }
@@ -300,7 +301,11 @@ export async function buildDocument(
   skip?: (path: string) => boolean
 ): Promise<Record<string, any>> {
   const doc: Record<string, any> = {};
-  opts = { ...opts, people: opts.people ?? new Map() };
+  opts = {
+    ...opts,
+    people: opts.people ?? new Map(),
+    places: opts.places ?? new Map(),
+  };
   for (const field of fields) {
     if (skip?.(field.path)) continue;
     let val: any;

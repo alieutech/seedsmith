@@ -18,6 +18,7 @@ A Node.js + TypeScript CLI and library that auto-generates seed data for MongoDB
 - 🔄 Transaction support
 - 🎯 Realistic values from field names: emails, addresses, companies, prices, birth dates and [many more](#realistic-values)
 - ✏️ Per-field overrides: fixed values or your own generator functions
+- 🌍 Local names and places: `--locale en_GM`, `fr`, `pt_BR` or your own lists
 - 🌳 Relationship control: "each user has 3 to 5 posts"
 - 👀 Dry run: preview the generated documents without writing anything
 - ⚡ Zero-config CLI: detects Prisma or Mongoose, reads `.env`, loads TypeScript models
@@ -84,6 +85,7 @@ seedsmith --orm prisma
 | `--transactions` | Wrap seeding in a transaction (MongoDB requires a replica set) |
 | `--dry-run` | Show sample documents without writing anything |
 | `--seed <n>` | Seed for deterministic fake data |
+| `--locale <name>` | [Names and places](#local-names-and-places) of a language or country: `fr`, `en_GM`, ... |
 | `--env-file <path>` | Read this file instead of `.env.local` and `.env` |
 | `-y, --yes` | Do not ask before seeding a non-local database |
 | `--verbose` | Detailed logging |
@@ -312,6 +314,45 @@ SeedSmith picks values by reading field names, in `camelCase`, `snake_case` or `
 - **Emails use reserved domains** (`example.com`, `example.org`, `example.net`), so a test never writes to a real inbox.
 
 Schema rules win: `enum`, `match`, `min`, `max` and length limits are respected. A name SeedSmith does not know gets a few plain words; use an override for those.
+
+## Local names and places
+
+Set `locale` to get the names, towns, phone numbers and companies of a language or country. It works in `seedDatabase`, `seedPrisma`, factories, `seed.config.js`, and on the command line:
+
+```bash
+seedsmith --dry-run --locale en_GM
+```
+
+```js
+{ name: "Nyima Sonko", email: "nyima.sonko8120@example.org", phone: "+220 365 0524",
+  address: { city: "Dippa Kunda", state: "Kanifing Municipality", country: "The Gambia" } }
+```
+
+SeedSmith includes `en_GM` for The Gambia, and accepts every [locale of Faker](https://fakerjs.dev/guide/localization.html#available-locales), such as `fr`, `fr_SN`, `en_NG`, `pt_BR` or `ja`. `localeNames()` lists them all.
+
+You can also give your own lists. Whatever you leave out comes from `base`, or from English:
+
+```js
+// seed.config.js
+module.exports = {
+  locale: {
+    base: "en_GM",
+    firstNames: { female: ["Awa", "Binta"], male: ["Modou", "Lamin"] }, // or one list
+    lastNames: ["Ceesay", "Jallow"],
+    places: [{ city: "Brikama", state: "West Coast Region" }, "Banjul"],
+    phoneFormats: ["+220 7## ####"], // each # becomes a digit
+  },
+};
+```
+
+The other keys are `streets`, `zipFormats`, `companies`, `country`, `countryCode` and `currency`.
+
+Good to know:
+
+- With `en_GM` or your own `places`, the city and state in one document belong together. Faker's locales pick them separately.
+- Faker's locales differ in how much they cover. What one lacks comes from its language, then from English. With them, `country` and `currency` can be any in the world.
+- Free text, such as descriptions, is always English.
+- `faker` in [overrides](#overrides) uses the same locale.
 
 ## Overrides
 

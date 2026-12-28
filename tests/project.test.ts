@@ -304,6 +304,14 @@ describe("CLI, end to end", () => {
     expect(result.stdout).toMatch(/Nothing was written/);
   });
 
+  it("takes the locale from the command line or the config file", async () => {
+    const dir = typeScriptProject({ "seed.config.js": 'module.exports = { locale: "nope" };\n' });
+    expect((await cli(dir, "--dry-run")).stderr).toMatch(/^seedsmith: Unknown locale 'nope'/);
+    const result = await cli(dir, "--dry-run", "--locale", "en_GM");
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+  });
+
   it("shows a mistake in the config file without a stack trace", async () => {
     const dir = typeScriptProject({
       "seed.config.js": "module.exports = { relations: { User: { Pots: 3 } } };\n",

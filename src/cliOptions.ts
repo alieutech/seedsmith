@@ -33,6 +33,7 @@ Options:
       --transactions     Wrap seeding in a transaction
       --dry-run          Show sample documents without writing anything
       --seed <n>         Seed for deterministic fake data
+      --locale <name>    Names and places of a language or country: fr, en_GM, ...
       --env-file <path>  Read this file instead of .env.local and .env
   -y, --yes              Do not ask before seeding a non-local database
       --verbose          Detailed logging
@@ -85,6 +86,7 @@ const VALUE_FLAGS = [
   "--exclude",
   "-e",
   "--seed",
+  "--locale",
   "--env-file",
 ];
 const SWITCHES = [
@@ -207,6 +209,7 @@ export function resolveCliOptions(
         hasFlag(argv, "--transactions") || fileConfig.useTransactions,
       dryRun: hasFlag(argv, "--dry-run") || fileConfig.dryRun,
       seed: seed ?? fileConfig.seed,
+      locale: getArg(argv, "--locale") ?? fileConfig.locale,
       verbose: hasFlag(argv, "--verbose") || fileConfig.verbose,
     },
   };
